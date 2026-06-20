@@ -1,0 +1,6 @@
+**/__pycache__/
+.venv/
+venv/
+RESOURCES.md
+.vscode/
+src/test.ipynb
