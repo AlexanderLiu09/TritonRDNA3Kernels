@@ -4,3 +4,8 @@ venv/
 RESOURCES.md
 .vscode/
 src/test.ipynb
+*.py[cod]
+build/
+dist/
+.ipynb_checkpoints/
+*.egg-info/

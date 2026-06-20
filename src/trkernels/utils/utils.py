@@ -1,4 +1,6 @@
 import os
+import triton
+import triton.language as tl
 from IPython.core.debugger import set_trace
 
 # os.environ['TRITON_INTERPRET'] = '1' # needs to be set *before* triton is imported
@@ -34,3 +36,19 @@ def print_if(txt, conds, pid_0=[0], pid_1=[0], pid_2=[0]):
     if test_pid_conds(conds, pid_0, pid_1, pid_2): print(txt)
 
 def cdiv(a,b): return (a + b - 1) // b
+
+@triton.jit
+def get_1d_offset(size, n_prev_chunks):
+    return n_prev_chunks * size + tl.arange(0, size)
+
+@triton.jit
+def get_2d_offset(offs_0, offs_1, stride_0, stride_1=1): 
+    return tl.expand_dims(offs_0, 1)*stride_0 + tl.expand_dims(offs_1, 0)*stride_1
+
+@triton.jit
+def get_1d_mask(offs, max):
+    return offs < max
+
+@triton.jit
+def get_2d_mask(offs_0, offs_1, max_0, max_1):
+    return (tl.expand_dims(offs_0, 1) < max_0) & (tl.expand_dims(offs_1, 0) < max_1)

@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "triton-rdna3-kernels"
+version = "0.1.0"
+description = "Hand-written Triton GPU kernels developed and benchmarked on AMD RDNA3 (gfx1101)."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = []   # ROCm torch/triton come from AMD's wheel index, NOT declared here
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
