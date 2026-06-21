@@ -9,3 +9,4 @@ build/
 dist/
 .ipynb_checkpoints/
 *.egg-info/
+# notebooks/Triton-Puzzles.ipynb
