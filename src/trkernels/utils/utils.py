@@ -3,8 +3,6 @@ import triton
 import triton.language as tl
 from IPython.core.debugger import set_trace
 
-# os.environ['TRITON_INTERPRET'] = '1' # needs to be set *before* triton is imported
-
 def check_tensors_gpu_ready(*tensors):
     for t in tensors:
         assert t.is_contiguous(), "A tensor is not contiguous"
