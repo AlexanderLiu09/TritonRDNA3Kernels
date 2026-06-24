@@ -36,17 +36,55 @@ def print_if(txt, conds, pid_0=[0], pid_1=[0], pid_2=[0]):
 def cdiv(a,b): return (a + b - 1) // b
 
 @triton.jit
-def get_1d_offset(size, n_prev_chunks):
-    return n_prev_chunks * size + tl.arange(0, size)
+def get_1d_offset(block_size, pid):
+    """get 1d offset
+
+    Args:
+        block_size (tl.constexpr): block_size in current axis
+        pid (tl.program_id): pid in current axis
+
+    Returns:
+        tl.tensor: pointer for current block
+    """
+    return pid * block_size + tl.arange(0, block_size)
 
 @triton.jit
-def get_2d_offset(offs_0, offs_1, stride_0, stride_1=1): 
-    return tl.expand_dims(offs_0, 1)*stride_0 + tl.expand_dims(offs_1, 0)*stride_1
+def get_2d_offset(idx_horiz, idx_vert, stride_horiz, stride_vert): 
+    """get 2d offset
+
+    Args:
+        idx_horiz (tl.tensor): current pointer in horizontal dir
+        idx_vert (tl.tensor): current pointer in vertical dir
+        stride_horiz (int): horizontal stride
+        stride_vert (int): vertical stride
+
+    Returns:
+        tl.tensor 2d pointer for current block
+    """
+    return stride_horiz * idx_horiz[None, :] + stride_vert * idx_vert[:, None]
 
 @triton.jit
-def get_1d_mask(offs, max):
-    return offs < max
+def get_1d_mask(idx, max):
+    """get 1d mask for current block
+
+    Args:
+        idx (tl.tensor): pointer for current block
+        max (int): max in current axis
+
+    Returns:
+        tl.tensor: boolean mask for current block
+    """
+    return idx < max
 
 @triton.jit
-def get_2d_mask(offs_0, offs_1, max_0, max_1):
-    return (tl.expand_dims(offs_0, 1) < max_0) & (tl.expand_dims(offs_1, 0) < max_1)
+def get_2d_mask_from_prev(mask_horiz, mask_vert):
+    """get 2d mask for current block
+
+    Args:
+        mask_horiz (tl.tensor): boolean mask for horizontal dir
+        mask_vert (tl.tensor): boolean mask for vertical dir
+
+    Returns:
+        tl.tensor: 2d boolean mask for current block
+    """
+    return mask_horiz[None, :] & mask_vert[:, None]
