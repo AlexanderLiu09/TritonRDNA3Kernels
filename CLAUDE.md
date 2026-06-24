@@ -1,0 +1,49 @@
+# CLAUDE.md
+
+## What this is
+Triton GPU kernels for AMD RDNA3 (RX 7800 XT, native gfx1101),
+building toward a forward-pass Gated DeltaNet kernel. See plan.md for the full
+phase pipeline. 
+
+## CRITICAL: do not touch the GPU stack
+- PyTorch and Triton are installed from validated AMD ROCm wheels. They are NOT
+  on PyPI. NEVER run `pip install torch`, `pip install triton`,
+  `pip install pytorch-triton`, or `pip install -r requirements.txt` if it could
+  pull any of those. Doing so destroys the validated ROCm environment.
+- If you believe a dependency is missing, STOP and ask me. Do not install it.
+- Never run pip/uv/conda install commands that affect torch or triton without
+  my explicit say-so in that message.
+
+## Scope boundary: what you write vs what I write
+- I will attempt to write all kernel bodies myself: everything in `src/trkernels/kernels/`,
+  i.e. every `@triton.jit` function and its launch wrapper. Do NOT implement or
+  fill in kernel bodies, even if asked indirectly. If a kernel is empty, leave
+  it empty unless I explicitly request a signature stub. I may ask you to talk/guide me through the implementation of a kernel.
+- You scaffold infrastructure: `src/trkernels/bench/`, `tests/` (scaffolding and
+  the torch/FLA reference oracles), `env_check.py`, `scripts/`, plotting, repo
+  plumbing, CI.
+
+## Environment facts
+- ROCm 7.2.4, WSL2, Ubuntu 24.04. GPU visibility via HSA_ENABLE_DXG_DETECTION=1.
+- Native gfx1101, no GFX override. RDNA3 means WMMA (not MFMA) and wave32.
+- Interpreter/puzzle work lives in a SEPARATE venv. Do not mix it with this one.
+
+## Repo layout
+- `src/trkernels/{kernels,bench,utils}/`  (editable install, `import trkernels`)
+- `tests/` at repo root (imports the installed package)
+- `results/` for benchmark plots
+
+## How to run things
+- Validate stack: `python env_check.py`  (must print PASS before kernel work)
+- Tests: `pytest tests/test_<kernel>.py`
+- Benchmarks: `python scripts/bench_all.py`
+
+## Benchmark conventions (review these carefully when you write the harness)
+- `triton.testing.do_bench` returns MILLISECONDS, not seconds.
+- Memory-bound: GB/s, reported as a fraction of ~624 GB/s peak.
+- Compute-bound: TFLOP/s.
+- Use decimal units (1e9 for GB, 1e12 for TFLOP), not powers of two.
+- do_bench's L2 flush should stay on for memory-bound GB/s to measure cold DRAM.
+
+## Style
+- No em-dashes. Structured, enumerated prose. Match reference-paper notation.
