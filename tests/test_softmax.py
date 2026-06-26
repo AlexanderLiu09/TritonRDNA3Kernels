@@ -13,7 +13,7 @@ def test_softmax_kernel(size):
     temp = torch.rand(()).item()
 
     torch_softmax = nn.Softmax(dim=-1)
-    torch_spec_out = torch_softmax(x/temp)
+    torch_spec_out = torch_softmax(x.float() / temp).half()
     triton_kernel_out = softmax(x, temp, BLOCK_SIZE=1)
 
     torch.testing.assert_close(triton_kernel_out, torch_spec_out)
