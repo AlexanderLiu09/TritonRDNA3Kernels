@@ -4,14 +4,14 @@ import torch
 from trkernels.utils.utils import get_1d_offset, get_2d_offset, get_1d_mask, get_2d_mask_from_prev
 
 @triton.jit
-def RMSNorm_kernel(x_ptr, y_ptr, gamma_ptr, eps, M, N, BLOCK_N: tl.constexpr, BLOCK_SIZE: tl.constexpr):
+def RMSNorm_kernel(x_ptr, out_ptr, gamma_ptr, eps, M, N, BLOCK_N: tl.constexpr, BLOCK_SIZE: tl.constexpr):
     """RMS normalization kernel. Each program handles BLOCK_SIZE rows of the (M, N) input matrix.
 
     Computes y = (x / rms(x)) * gamma, where rms(x) = sqrt(mean(x^2) + eps).
 
     Args:
         x_ptr: Pointer to input matrix x of shape (M, N).
-        y_ptr: Pointer to output matrix y of shape (M, N).
+        out_ptr: Pointer to output matrix y of shape (M, N).
         gamma_ptr: Pointer to per-feature scale vector gamma of length N.
         eps: Epsilon added inside the square root for numerical stability.
         M: Number of rows in x.
@@ -28,13 +28,16 @@ def RMSNorm_kernel(x_ptr, y_ptr, gamma_ptr, eps, M, N, BLOCK_N: tl.constexpr, BL
     idx_block = get_2d_offset(idx_horiz, idx_vert, stride_horiz, stride_vert) #(BLOCK_SIZE, BLOCK_N)
     mask_block = get_2d_mask_from_prev(mask_horiz, mask_vert) #(BLOCK_SIZE, BLOCK_N)
 
-    x = tl.load(x_ptr + idx_block, mask_block, other=0.0) #(BLOCK_SIZE, BLOCK_N)
-    gamma = tl.load(gamma_ptr + idx_horiz, mask_horiz, other=0.0)[None, :] #(1, BLOCK_N)
+    x = tl.load(x_ptr + idx_block, mask_block, other=0.0
+                ).to(tl.float32) #(BLOCK_SIZE, BLOCK_N), cast to float32 for sum reduction
+    gamma = tl.load(gamma_ptr + idx_horiz, mask_horiz, other=0.0
+                    ).to(tl.float32)[None, :] #(1, BLOCK_N), NOTE: cating gamma may cause errors
+    
     x_norm = tl.sum(x * x, axis=1, keep_dims=True) #(BLOCK_SIZE, 1)
     rms = tl.sqrt(eps + x_norm / N) #(BLOCK_SIZE, 1)
 
     rms_norm = (x / rms) * gamma #(BLOCK_SIZE, BLOCK_N)
-    tl.store(y_ptr + idx_block, rms_norm, mask_block) #(BLOCK_SIZE, N) due to masked store
+    tl.store(out_ptr + idx_block, rms_norm, mask_block) #(BLOCK_SIZE, N) due to masked store
 
 def RMSNorm(x: torch.Tensor, gamma: torch.Tensor, eps: float, BLOCK_SIZE: int = 1) -> torch.Tensor:
     """Launch RMSNorm_kernel to apply RMS normalization over the last dimension of x.
@@ -57,5 +60,5 @@ def RMSNorm(x: torch.Tensor, gamma: torch.Tensor, eps: float, BLOCK_SIZE: int = 
     M, N = x.shape[0], x.shape[1]
     BLOCK_N = triton.next_power_of_2(N)
     grid = lambda meta: (triton.cdiv(M, meta["BLOCK_SIZE"]),)
-    RMSNorm_kernel[grid](x, out, gamma, eps, M, N, BLOCK_N, BLOCK_SIZE=1)
+    RMSNorm_kernel[grid](x, out, gamma, eps, M, N, BLOCK_N, BLOCK_SIZE)
     return out.view(og_shape)

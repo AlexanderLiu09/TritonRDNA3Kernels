@@ -1,1 +1,2 @@
-RMSNorm: ~442 GB/s, BLOCK_SIZE no factor
+RMSNorm: ~445 GB/s @ BLOCK_SIZE = 1, saturates as BLOCK_SIZE increases
+Softmax: ~442 GB/s @ BLOCK_SIZE = 1, saturates as BLOCK_SIZE increases

@@ -4,13 +4,13 @@ import torch
 from trkernels.utils.utils import get_1d_offset
 
 @triton.jit
-def vector_add_kernel(x_ptr, y_ptr, z_ptr, n, BLOCK_SIZE: tl.constexpr):
+def vector_add_kernel(x_ptr, y_ptr, out_ptr, n, BLOCK_SIZE: tl.constexpr):
     """Element-wise addition kernel. Each program handles BLOCK_SIZE elements of a flat array.
 
     Args:
         x_ptr: Pointer to input tensor x (flat, length n).
         y_ptr: Pointer to input tensor y (flat, length n).
-        z_ptr: Pointer to output tensor z (flat, length n).
+        out_ptr: Pointer to output tensor z (flat, length n).
         n: Total number of elements.
         BLOCK_SIZE: Number of elements each program instance processes (constexpr).
     """
@@ -21,7 +21,7 @@ def vector_add_kernel(x_ptr, y_ptr, z_ptr, n, BLOCK_SIZE: tl.constexpr):
     x = tl.load(x_ptr + offsets, mask)
     y = tl.load(y_ptr + offsets, mask)
     sum = x + y
-    tl.store(z_ptr + offsets, sum, mask)
+    tl.store(out_ptr + offsets, sum, mask)
 
 def vector_add(x: torch.Tensor, y: torch.Tensor) -> torch.Tensor:
     """Launch vector_add_kernel to compute element-wise x + y.

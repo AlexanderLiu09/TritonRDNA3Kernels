@@ -9,11 +9,11 @@ import time
 @pytest.mark.parametrize("size", [(1, 1), (32, 32), (256, 1024), (64, 4093)]) 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="No ROCm/cuda device detected")
 def test_RMSNorm_kernel(size):
-    x = torch.rand(size, dtype=torch.float32, device="cuda")
-    gamma = torch.randn(x.shape[-1], dtype=torch.float32, device="cuda")
+    x = torch.rand(size, dtype=torch.float16, device="cuda")
+    gamma = torch.rand(x.shape[-1], dtype=torch.float16, device="cuda")
     eps = 1e-6
 
-    rms_norm = nn.RMSNorm(size[-1], eps=eps, device="cuda")
+    rms_norm = nn.RMSNorm(size[-1], eps=eps, device="cuda", dtype=gamma.dtype)
     with torch.no_grad():
         rms_norm.weight.copy_(gamma) 
         torch_spec_out = rms_norm(x)

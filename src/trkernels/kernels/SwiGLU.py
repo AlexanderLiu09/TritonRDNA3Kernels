@@ -5,7 +5,9 @@ from trkernels.utils.utils import get_1d_offset, get_2d_offset, get_1d_mask, get
 
 @triton.jit
 def SwiGLU_kernel():
+    #TODO
     return
 
 def SwiGLU():
+    #TODO
     return
