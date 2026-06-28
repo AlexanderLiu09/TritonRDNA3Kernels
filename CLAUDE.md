@@ -13,7 +13,13 @@ phase pipeline.
 - If you believe a dependency is missing, STOP and ask me. Do not install it.
 - Never run pip/uv/conda install commands that affect torch or triton without
   my explicit say-so in that message.
-
+-ROCm wheels (validated, source = AMD repo.radeon.com rocm-rel-7.2.1):
+  saved in ~/wheels/
+  torch       2.9.1+rocm7.2.1.lw.gitff65f5bc
+  torchvision 0.24.0+rocm7.2.1.gitb919bd0c
+  triton      3.5.1+rocm7.2.1.gita272dfa8
+  source: https://repo.radeon.com/rocm/manylinux/rocm-rel-7.2.1/
+  DO NOT rm these; they are not on any public PyPI index.
 ## Scope boundary: what you write vs what I write
 - I will attempt to write all kernel bodies myself: everything in `src/trkernels/kernels/`,
   i.e. every `@triton.jit` function and its launch wrapper. Do NOT implement or
