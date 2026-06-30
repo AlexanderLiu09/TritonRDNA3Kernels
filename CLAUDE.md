@@ -20,6 +20,14 @@ phase pipeline.
   triton      3.5.1+rocm7.2.1.gita272dfa8
   source: https://repo.radeon.com/rocm/manylinux/rocm-rel-7.2.1/
   DO NOT rm these; they are not on any public PyPI index.
+## Scope boundary: what you write vs what I write
+- I will attempt to write all kernel bodies myself: everything in `src/trkernels/kernels/`,
+  i.e. every `@triton.jit` function and its launch wrapper. Do NOT implement or
+  fill in kernel bodies, unless asked directly, even if asked indirectly. If a kernel is empty, leave
+  it empty unless I explicitly request a signature stub. I may ask you to talk/guide me through the implementation of a kernel.
+- You scaffold infrastructure: `src/trkernels/bench/`, `tests/` (scaffolding and
+  the torch/FLA reference oracles), `env_check.py`, `scripts/`, plotting, repo
+  plumbing, CI.
 
 ## Environment facts
 - ROCm 7.2.4, WSL2, Ubuntu 24.04. GPU visibility via HSA_ENABLE_DXG_DETECTION=1.
