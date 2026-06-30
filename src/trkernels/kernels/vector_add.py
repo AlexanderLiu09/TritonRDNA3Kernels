@@ -23,7 +23,7 @@ def vector_add_kernel(x_ptr, y_ptr, out_ptr, n, BLOCK_SIZE: tl.constexpr):
     sum = x + y
     tl.store(out_ptr + offsets, sum, mask)
 
-def vector_add(x: torch.Tensor, y: torch.Tensor) -> torch.Tensor:
+def vector_add(x: torch.Tensor, y: torch.Tensor, BLOCK_SIZE: int = 1) -> torch.Tensor:
     """Launch vector_add_kernel to compute element-wise x + y.
 
     Args:
@@ -36,5 +36,5 @@ def vector_add(x: torch.Tensor, y: torch.Tensor) -> torch.Tensor:
     out = torch.empty_like(x)
     n = x.numel()
     grid = lambda meta: (triton.cdiv(n, meta["BLOCK_SIZE"]),)
-    vector_add_kernel[grid](x, y, out, n, BLOCK_SIZE=1024)
+    vector_add_kernel[grid](x, y, out, n, BLOCK_SIZE)
     return out

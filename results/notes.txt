@@ -1,2 +1,3 @@
 RMSNorm: ~445 GB/s @ BLOCK_SIZE = 1, saturates as BLOCK_SIZE increases
 Softmax: ~442 GB/s @ BLOCK_SIZE = 1, saturates as BLOCK_SIZE increases
+SwiGLU: ~486 GB/s @ BLOCK_SIZE 1024, 512, 256
