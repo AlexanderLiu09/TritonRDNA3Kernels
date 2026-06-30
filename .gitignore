@@ -11,4 +11,5 @@ dist/
 *.egg-info/
 plan.md
 .pytest_cache/
+notebooks/scratch.ipynb
 # notebooks/Triton-Puzzles.ipynb

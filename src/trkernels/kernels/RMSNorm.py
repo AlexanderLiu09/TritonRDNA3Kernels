@@ -53,6 +53,8 @@ def RMSNorm(x: torch.Tensor, gamma: torch.Tensor, eps: float, BLOCK_SIZE: int = 
     Returns:
         Tensor of the same shape as x with RMS normalization and gamma scaling applied.
     """
+    assert x.shape[-1] == gamma.shape[0], "gamma and x are incompatible"
+    assert x.is_contiguous(), "Can't repshape x with view since it is non-contigious"
     og_shape = x.shape
     x = x.view(-1, x.shape[-1])
     out = torch.empty_like(x)

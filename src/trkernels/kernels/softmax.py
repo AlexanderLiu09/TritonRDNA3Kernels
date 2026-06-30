@@ -51,6 +51,7 @@ def softmax(x: torch.Tensor, temp: float = 1.0, BLOCK_SIZE: int = 1) -> torch.Te
     Returns:
         Tensor of the same shape as x with softmax applied row-wise.
     """
+    assert x.is_contiguous(), "Can't repshape x with view since it is non-contigious"
     og_shape = x.shape
     x = x.view(-1, x.shape[-1])
     out = torch.empty_like(x)

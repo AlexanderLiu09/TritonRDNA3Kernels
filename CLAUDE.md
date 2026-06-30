@@ -23,7 +23,7 @@ phase pipeline.
 ## Scope boundary: what you write vs what I write
 - I will attempt to write all kernel bodies myself: everything in `src/trkernels/kernels/`,
   i.e. every `@triton.jit` function and its launch wrapper. Do NOT implement or
-  fill in kernel bodies, even if asked indirectly. If a kernel is empty, leave
+  fill in kernel bodies, unless asked directly, even if asked indirectly. If a kernel is empty, leave
   it empty unless I explicitly request a signature stub. I may ask you to talk/guide me through the implementation of a kernel.
 - You scaffold infrastructure: `src/trkernels/bench/`, `tests/` (scaffolding and
   the torch/FLA reference oracles), `env_check.py`, `scripts/`, plotting, repo
