@@ -48,8 +48,8 @@ def dequantize_int4_weights(q: torch.Tensor, scales: torch.Tensor, zeros: torch.
     scales_reshape, zeros_reshape = scales.unsqueeze(1), zeros.unsqueeze(1)
     # Drive the output dtype off scales (fp16 or bf16); cast q up first to avoid the
     # uint8 - uint8 underflow.
-    w_dq = ((q_reshape.to(scales.dtype) - zeros_reshape) * scales_reshape)
-    return w_dq.reshape(K, N)
+    w_dq = ((q_reshape.float() - zeros_reshape) * scales_reshape)
+    return w_dq.reshape(K, N).to(scales.dtype)
 
 def pack_int4_into_int32(q: torch.Tensor):
     """Pack 8 consecutive-K int4 codes into one int32.
