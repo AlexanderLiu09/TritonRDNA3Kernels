@@ -18,7 +18,9 @@ def test_matmul_kernel(shape):
     torch_spec_out = matmul_Oracle(a, b)
     triton_kernel_out = matmul(a, b)
 
-    torch.testing.assert_close(triton_kernel_out, torch_spec_out, rtol=1e-2, atol=1e-2)
+    err = torch.norm(triton_kernel_out - torch_spec_out)/torch.norm(torch_spec_out)
+    assert err < 1e-3
+    #torch.testing.assert_close(triton_kernel_out, torch_spec_out, rtol=1e-2, atol=2e-2)
 
 def bench_matmul(a: torch.Tensor, b: torch.Tensor,
                  BLOCK_M: int = 64, BLOCK_N: int = 64, BLOCK_K: int = 32):

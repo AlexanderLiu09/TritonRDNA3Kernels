@@ -7,12 +7,14 @@ from trkernels.utils.utils import get_1d_offset, get_2d_offset, get_1d_mask, get
 def matmul_kernel(a_ptr, b_ptr, out_ptr,
                   stride_am, stride_ak, stride_bk, stride_bn, stride_om, stride_on, M, N, K,
                   BLOCK_M: tl.constexpr, BLOCK_N: tl.constexpr, BLOCK_K: tl.constexpr):
-    """Tiled FP16 GEMM. Each program computes one (BLOCK_M, BLOCK_N) tile of out = a @ b.
+    """Tiled 16-bit GEMM (fp16 or bf16). Each program computes one (BLOCK_M, BLOCK_N)
+    tile of out = a @ b.
 
     a is (M, K), b is (K, N), out is (M, N). The K dimension is streamed in
     BLOCK_K-wide chunks via block pointers; partial products are summed by
-    tl.dot, which lowers to WMMA on RDNA3 (fp16 inputs, fp32 accumulator). The
-    accumulator is cast back to the output dtype only at the final store.
+    tl.dot, which lowers to WMMA on RDNA3 (16-bit inputs, fp32 accumulator). The
+    accumulator is cast back to the output dtype only at the final store, so the
+    compute/output dtype follows the input tensors.
 
     Args:
         a_ptr, b_ptr, out_ptr: pointers to a (M, K), b (K, N), out (M, N).
@@ -47,7 +49,7 @@ def matmul_kernel(a_ptr, b_ptr, out_ptr,
 
 def matmul(a: torch.Tensor, b: torch.Tensor,
            BLOCK_M: int = 64, BLOCK_N: int = 64, BLOCK_K: int = 32) -> torch.Tensor:
-    """Launch matmul_kernel to compute a @ b for 2D fp16 tensors.
+    """Launch matmul_kernel to compute a @ b for 2D 16-bit tensors (fp16 or bf16).
 
     Args:
         a: left operand, shape (M, K).
