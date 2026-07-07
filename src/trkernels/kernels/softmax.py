@@ -29,7 +29,7 @@ def softmax_kernel(x_ptr, out_ptr, M, N, temp, BLOCK_N: tl.constexpr, BLOCK_SIZE
     mask_block = get_2d_mask_from_prev(mask_horiz, mask_vert) #(BLOCK_SIZE, BLOCK_N)
     
     x = tl.load(x_ptr + idx_block, mask_block, other=float('-inf')
-                ).to(tl.float32) / temp #(BLOCK_SIZE, BLOCK_N), cast to float32 for sum reduction
+                ).to(tl.float32) / temp #(BLOCK_SIZE, BLOCK_N), cast to float32 for sum reduction NOTE: change temp from division?
     row_max = tl.max(x, axis=1, keep_dims=True) #(BLOCK_SIZE, 1)
     x -= row_max #(BLOCK_SIZE, BLOCK_N)
     
