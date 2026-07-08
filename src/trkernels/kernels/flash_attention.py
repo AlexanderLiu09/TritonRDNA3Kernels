@@ -102,7 +102,7 @@ def flash_attention_fwd(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, causa
     o = torch.empty(v_flat.shape, device=v.device, dtype=v.dtype)
 
     grid = lambda meta: (triton.cdiv(N, meta["BLOCK_r"]), B*H)
-    flash_attention_fwd_kernel[grid](q, k, v, o,
+    flash_attention_fwd_kernel[grid](q_flat, k_flat, v_flat, o,
                                      q_flat.stride(0), q_flat.stride(1), q_flat.stride(2),
                                      k_flat.stride(0), k_flat.stride(1), k_flat.stride(2),
                                      v_flat.stride(0), v_flat.stride(1), v_flat.stride(2),
