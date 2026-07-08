@@ -59,10 +59,9 @@ def _frobenius_err(kernel_out: torch.Tensor, ref_out: torch.Tensor) -> torch.Ten
 # couple of head dims. Causal + multi-(B, H) shapes arrive at M2 / M3.
 # --------------------------------------------------------------------------- #
 @pytest.mark.parametrize("dtype", DTYPES)
-@pytest.mark.parametrize("N, d", [(64, 32), (128, 64), (200, 64), (256, 32)])
+@pytest.mark.parametrize("B, H, N, d", [(32, 32, 64, 32), (3, 64, 128, 64), (12, 2, 200, 64), (2, 2, 256, 32)])
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="No ROCm/cuda device detected")
-def test_flash_attention_noncausal(N, d, dtype):
-    B, H = 1, 1
+def test_flash_attention_noncausal(B, H, N, d, dtype):
     q = torch.randn((B, H, N, d), device="cuda", dtype=dtype)
     k = torch.randn((B, H, N, d), device="cuda", dtype=dtype)
     v = torch.randn((B, H, N, d), device="cuda", dtype=dtype)
@@ -73,6 +72,20 @@ def test_flash_attention_noncausal(N, d, dtype):
     err = _frobenius_err(kernel_out, ref_out)
     assert err < _frobenius_tol(dtype)
 
+
+@pytest.mark.parametrize("dtype", DTYPES)
+@pytest.mark.parametrize("B, H, N, d", [(32, 32, 64, 32), (3, 64, 128, 64), (12, 2, 200, 64), (2, 2, 256, 32)])
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="No ROCm/cuda device detected")
+def test_flash_attention_causal(B, H, N, d, dtype):
+    q = torch.randn((B, H, N, d), device="cuda", dtype=dtype)
+    k = torch.randn((B, H, N, d), device="cuda", dtype=dtype)
+    v = torch.randn((B, H, N, d), device="cuda", dtype=dtype)
+
+    ref_out = attention_oracle(q, k, v, causal=True)
+    kernel_out = flash_attention_fwd(q, k, v, causal=True)
+
+    err = _frobenius_err(kernel_out, ref_out)
+    assert err < _frobenius_tol(dtype)
 
 # --------------------------------------------------------------------------- #
 # Milestone 4: benchmark + characterization.
