@@ -9,6 +9,13 @@ import argparse
 # ~10x looser Frobenius error, same split used in test_matmul_w4a16.py.
 DTYPES = [torch.float16, torch.bfloat16]
 
+#1, prime, non power of 2, power of 2
+Bs = [1, 3, 12, 64]
+Hs = [1, 3, 12, 64]
+
+Ns = [64, 128, 200, 257]
+d_ks = [32, 64]
+d_vs = [32, 64]
 
 def _frobenius_tol(dtype):
     return 1e-3 if dtype == torch.float16 else 1e-2
@@ -24,12 +31,13 @@ def attention_oracle(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor,
     baseline; the M4 benchmark races the kernel against SDPA instead.
 
     Args:
-        q, k, v: (B, H, N, d) tensors (fp16 or bf16). B=H=1 at M1.
+        q, k: (B, H, N, d_k) tensors (fp16 or bf16). 
+        v: (B, H, N, d_v)
         causal: if True, mask key positions j > query position i (added at M2).
         sm_scale: softmax scale; defaults to 1/sqrt(d).
 
     Returns:
-        out: (B, H, N, d), same dtype as q.
+        out: (B, H, N, d_v), same dtype as q.
     """
     d = q.shape[-1]
     scale = sm_scale if sm_scale is not None else 1.0 / math.sqrt(d)
@@ -53,18 +61,17 @@ def _frobenius_err(kernel_out: torch.Tensor, ref_out: torch.Tensor) -> torch.Ten
     return torch.norm((kernel_out - ref_out).float()) / torch.norm(ref_out.float())
 
 
-# --------------------------------------------------------------------------- #
-# M1: non-causal, single head, no batch (B=H=1). Isolates the online-softmax
-# carry/rescale. Shapes include N not a multiple of a typical block (200) and a
-# couple of head dims. Causal + multi-(B, H) shapes arrive at M2 / M3.
-# --------------------------------------------------------------------------- #
 @pytest.mark.parametrize("dtype", DTYPES)
-@pytest.mark.parametrize("B, H, N, d", [(32, 32, 64, 32), (3, 64, 128, 64), (12, 2, 200, 64), (2, 2, 256, 32)])
+@pytest.mark.parametrize("B", Bs)
+@pytest.mark.parametrize("H", Hs)
+@pytest.mark.parametrize("N", Ns)
+@pytest.mark.parametrize("d_k", d_ks)
+@pytest.mark.parametrize("d_v", d_vs)
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="No ROCm/cuda device detected")
-def test_flash_attention_noncausal(B, H, N, d, dtype):
-    q = torch.randn((B, H, N, d), device="cuda", dtype=dtype)
-    k = torch.randn((B, H, N, d), device="cuda", dtype=dtype)
-    v = torch.randn((B, H, N, d), device="cuda", dtype=dtype)
+def test_flash_attention_noncausal(B, H, N, d_k, d_v, dtype):
+    q = torch.randn((B, H, N, d_k), device="cuda", dtype=dtype)
+    k = torch.randn((B, H, N, d_k), device="cuda", dtype=dtype)
+    v = torch.randn((B, H, N, d_v), device="cuda", dtype=dtype)
 
     ref_out = attention_oracle(q, k, v, causal=False)
     kernel_out = flash_attention_fwd(q, k, v, causal=False)
@@ -74,12 +81,16 @@ def test_flash_attention_noncausal(B, H, N, d, dtype):
 
 
 @pytest.mark.parametrize("dtype", DTYPES)
-@pytest.mark.parametrize("B, H, N, d", [(32, 32, 64, 32), (3, 64, 128, 64), (12, 2, 200, 64), (2, 2, 256, 32)])
+@pytest.mark.parametrize("B", Bs)
+@pytest.mark.parametrize("H", Hs)
+@pytest.mark.parametrize("N", Ns)
+@pytest.mark.parametrize("d_k", d_ks)
+@pytest.mark.parametrize("d_v", d_vs)
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="No ROCm/cuda device detected")
-def test_flash_attention_causal(B, H, N, d, dtype):
-    q = torch.randn((B, H, N, d), device="cuda", dtype=dtype)
-    k = torch.randn((B, H, N, d), device="cuda", dtype=dtype)
-    v = torch.randn((B, H, N, d), device="cuda", dtype=dtype)
+def test_flash_attention_causal(B, H, N, d_k, d_v, dtype):
+    q = torch.randn((B, H, N, d_k), device="cuda", dtype=dtype)
+    k = torch.randn((B, H, N, d_k), device="cuda", dtype=dtype)
+    v = torch.randn((B, H, N, d_v), device="cuda", dtype=dtype)
 
     ref_out = attention_oracle(q, k, v, causal=True)
     kernel_out = flash_attention_fwd(q, k, v, causal=True)
