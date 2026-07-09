@@ -12,11 +12,40 @@ def flash_attention_fwd_kernel(q_ptr, k_ptr, v_ptr, o_ptr,
                                N, scale, d_k: tl.constexpr, d_v: tl.constexpr, 
                                BLOCK_r: tl.constexpr, BLOCK_c: tl.constexpr,
                                causal: tl.constexpr):
-    #SHAPES
-    #Q: (B*H x N x d_k), want to load chunks of (BLOCK_r, d_k)
-    #K: (B*H x N x d_k), want to load chunks of (BLOCK_c, d_k)
-    #V: (B*H x N x d_v), want to load chunks of (BLOCK_c, d_v)
-    #O: (B*H x N x d_v), want to write chunks of (BLOCK_r, d_v)
+    """Forward flash-attention. Each program computes one (BLOCK_r, d_v) output
+    tile for a single (batch, head) slice: O = softmax(Q @ K^T * scale) @ V.
+
+    Uses the online-softmax (streaming) formulation, so the full N x N score
+    matrix is never materialized. A query row-block sweeps the key/value blocks
+    once, maintaining a running row max m, running normalizer l, and running
+    output accumulator o_acc; l and o_acc are rescaled by exp(m_old - m_new) each
+    step and the normalization is deferred to a single divide at the end. All
+    reductions and accumulators are fp32; operands are narrowed to the input
+    dtype only at the two tl.dot boundaries (Q @ K^T and P @ V), which keeps the
+    WMMA path without compounding accumulation error. When causal, a query block
+    caps its loop at its own diagonal (skipping fully-future key blocks) and masks
+    keys j > i on the diagonal block.
+
+    Tensors are 3D (B*H, N, d): axis 0 = batch-head, 1 = sequence, 2 = head dim.
+        Q: (B*H, N, d_k), query chunks of (BLOCK_r, d_k)
+        K: (B*H, N, d_k), key   chunks of (BLOCK_c, d_k), loaded transposed to (d_k, BLOCK_c)
+        V: (B*H, N, d_v), value chunks of (BLOCK_c, d_v)
+        O: (B*H, N, d_v), output chunks of (BLOCK_r, d_v)
+
+    Args:
+        q_ptr, k_ptr, v_ptr, o_ptr: pointers to the 3D Q, K, V, O tensors.
+        stride_q0/q1/q2 ... stride_o0/o1/o2: batch-head/sequence/head-dim strides
+            of each tensor. Each tensor uses its OWN axis-0 stride for the
+            batch-head offset (required when d_k != d_v).
+        N: sequence length.
+        scale: softmax scale, folded into the scores (typically 1/sqrt(d_k)).
+        d_k, d_v: query/key and value head dims (constexpr).
+        BLOCK_r, BLOCK_c: query-row and key-col tile sizes (constexpr). Multiples
+            of 16 keep tl.dot on the 16x16x16 WMMA path.
+        causal: if True, apply causal masking and skip fully-future key blocks
+            (constexpr, so non-causal specializes to a mask-free kernel).
+    """
+    # Grid: axis 0 = query row-block; axis 1 = (batch, head) slice.
     pid_qo = tl.program_id(0)
     pid_bh = tl.program_id(1)
 
@@ -88,6 +117,23 @@ def flash_attention_fwd_kernel(q_ptr, k_ptr, v_ptr, o_ptr,
 
 def flash_attention_fwd(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, causal: bool,
                         BLOCK_r: int = 64, BLOCK_c: int = 64):
+    """Launch flash_attention_fwd_kernel to compute attention over a 4D batch.
+
+    Flattens (B, H) into a single B*H program axis (attention is independent per
+    (b, h)); inputs are forced contiguous so the flatten is a zero-copy view with
+    canonical row-major strides.
+
+    Args:
+        q: queries, shape (B, H, N, d_k).
+        k: keys, shape (B, H, N, d_k) (must match q's shape).
+        v: values, shape (B, H, N, d_v) (shares B, H, N with q; d_v may differ).
+        causal: if True, mask key positions j > query position i.
+        BLOCK_r, BLOCK_c: query-row and key-col tile sizes. Defaults are
+            conservative for the RDNA3 LDS budget; re-tune in Phase 6.
+
+    Returns:
+        out: attention output, shape (B, H, N, d_v), same dtype as v.
+    """
     assert q.shape == k.shape, "Q and K must have identical shapes"
     assert q.shape[:-1] == v.shape[:-1], "Q, K, and V must have same B, H, N dims"
     
