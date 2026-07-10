@@ -68,7 +68,7 @@ def _frobenius_err(kernel_out: torch.Tensor, ref_out: torch.Tensor) -> torch.Ten
 @pytest.mark.parametrize("d_k", d_ks)
 @pytest.mark.parametrize("d_v", d_vs)
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="No ROCm/cuda device detected")
-def test_flash_attention_noncausal(B, H, N, d_k, d_v, dtype):
+def test_flash_attention_noncausal_prefill(B, H, N, d_k, d_v, dtype):
     q = torch.randn((B, H, N, d_k), device="cuda", dtype=dtype)
     k = torch.randn((B, H, N, d_k), device="cuda", dtype=dtype)
     v = torch.randn((B, H, N, d_v), device="cuda", dtype=dtype)
@@ -87,13 +87,31 @@ def test_flash_attention_noncausal(B, H, N, d_k, d_v, dtype):
 @pytest.mark.parametrize("d_k", d_ks)
 @pytest.mark.parametrize("d_v", d_vs)
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="No ROCm/cuda device detected")
-def test_flash_attention_causal(B, H, N, d_k, d_v, dtype):
+def test_flash_attention_causal_prefill(B, H, N, d_k, d_v, dtype):
     q = torch.randn((B, H, N, d_k), device="cuda", dtype=dtype)
     k = torch.randn((B, H, N, d_k), device="cuda", dtype=dtype)
     v = torch.randn((B, H, N, d_v), device="cuda", dtype=dtype)
 
     ref_out = attention_oracle(q, k, v, causal=True)
     kernel_out = flash_attention_fwd(q, k, v, causal=True)
+
+    err = _frobenius_err(kernel_out, ref_out)
+    assert err < _frobenius_tol(dtype)
+
+@pytest.mark.parametrize("dtype", DTYPES)
+@pytest.mark.parametrize("B", Bs)
+@pytest.mark.parametrize("H", Hs)
+@pytest.mark.parametrize("N", Ns)
+@pytest.mark.parametrize("d_k", d_ks)
+@pytest.mark.parametrize("d_v", d_vs)
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="No ROCm/cuda device detected")
+def test_flash_attention_decode(B, H, N, d_k, d_v, dtype):
+    q = torch.randn((B, H, 1, d_k), device="cuda", dtype=dtype) #1 query for decode
+    k = torch.randn((B, H, N, d_k), device="cuda", dtype=dtype) #N is KV cache length
+    v = torch.randn((B, H, N, d_v), device="cuda", dtype=dtype)
+
+    ref_out = attention_oracle(q, k, v, causal=False)
+    kernel_out = flash_attention_fwd(q, k, v, causal=False)
 
     err = _frobenius_err(kernel_out, ref_out)
     assert err < _frobenius_tol(dtype)

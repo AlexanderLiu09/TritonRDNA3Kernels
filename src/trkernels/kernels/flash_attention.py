@@ -9,7 +9,7 @@ def flash_attention_fwd_kernel(q_ptr, k_ptr, v_ptr, o_ptr,
                                stride_k0, stride_k1, stride_k2,
                                stride_v0, stride_v1, stride_v2,
                                stride_o0, stride_o1, stride_o2,
-                               N, scale, d_k: tl.constexpr, d_v: tl.constexpr, 
+                               N_q, N_kv, scale, d_k: tl.constexpr, d_v: tl.constexpr, 
                                BLOCK_r: tl.constexpr, BLOCK_c: tl.constexpr,
                                causal: tl.constexpr):
     """Forward flash-attention. Each program computes one (BLOCK_r, d_v) output
@@ -53,7 +53,7 @@ def flash_attention_fwd_kernel(q_ptr, k_ptr, v_ptr, o_ptr,
         idx_r = (pid_qo * BLOCK_r + tl.arange(0, BLOCK_r))[:, None]
         stop = (pid_qo + 1) * BLOCK_r
     else:
-        stop = N
+        stop = N_kv
 
     q_bh_start = pid_bh * stride_q0
     k_bh_start = pid_bh * stride_k0
@@ -62,19 +62,19 @@ def flash_attention_fwd_kernel(q_ptr, k_ptr, v_ptr, o_ptr,
 
     qo_N_start = pid_qo * BLOCK_r
 
-    q_block_ptr = tl.make_block_ptr(q_ptr + q_bh_start, (N, d_k), (stride_q1, stride_q2),
+    q_block_ptr = tl.make_block_ptr(q_ptr + q_bh_start, (N_q, d_k), (stride_q1, stride_q2),
                                     (qo_N_start, 0), 
                                     (BLOCK_r, d_k), (1, 0))
     
-    k_block_ptr = tl.make_block_ptr(k_ptr + k_bh_start, (d_k, N), (stride_k2, stride_k1),
+    k_block_ptr = tl.make_block_ptr(k_ptr + k_bh_start, (d_k, N_kv), (stride_k2, stride_k1),
                                     (0, 0), 
                                     (d_k, BLOCK_c), (0, 1)) #transposed
     
-    v_block_ptr = tl.make_block_ptr(v_ptr + v_bh_start, (N, d_v), (stride_v1, stride_v2),
+    v_block_ptr = tl.make_block_ptr(v_ptr + v_bh_start, (N_kv, d_v), (stride_v1, stride_v2),
                                     (0, 0), 
                                     (BLOCK_c, d_v), (1, 0))
     
-    o_block_ptr = tl.make_block_ptr(o_ptr + o_bh_start, (N, d_v), (stride_o1, stride_o2),
+    o_block_ptr = tl.make_block_ptr(o_ptr + o_bh_start, (N_q, d_v), (stride_o1, stride_o2),
                                     (qo_N_start, 0), 
                                     (BLOCK_r, d_v), (1, 0))
 
@@ -87,8 +87,8 @@ def flash_attention_fwd_kernel(q_ptr, k_ptr, v_ptr, o_ptr,
 
     #NOTE: Check chache dir later to check where chunks are materialized
     for start_c in range(0, stop, BLOCK_c):
-        idx_c = start_c + tl.arange(0, BLOCK_c)
-        neg_inf_mask = (idx_c < N)[None, :]
+        idx_c = (start_c + tl.arange(0, BLOCK_c))[None, :]
+        neg_inf_mask = (idx_c < N_kv)
 
         if causal:
             neg_inf_mask = (idx_r >= idx_c) & neg_inf_mask
@@ -103,12 +103,12 @@ def flash_attention_fwd_kernel(q_ptr, k_ptr, v_ptr, o_ptr,
         
         S_rowmax = tl.max(S, axis=1, keep_dims=True)
         new_m = tl.where(S_rowmax > m, S_rowmax, m)
-        P = tl.exp(S - new_m).to(v.dtype)
+        P = tl.exp(S - new_m)
         rescale_factor = tl.exp(m - new_m)
 
         l = rescale_factor * l + tl.sum(P, axis=1, keep_dims=True)
 
-        o_acc = rescale_factor * o_acc + tl.dot(P, v)
+        o_acc = rescale_factor * o_acc + tl.dot(P.to(v.dtype), v) #downcast to fp/bf16 for tl.dot
         k_block_ptr = tl.advance(k_block_ptr, (0, BLOCK_c))
         v_block_ptr = tl.advance(v_block_ptr, (BLOCK_c, 0))
         m = new_m
@@ -135,25 +135,26 @@ def flash_attention_fwd(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, causa
     Returns:
         out: attention output, shape (B, H, N, d_v), same dtype as v.
     """
-    assert q.shape == k.shape, "Q and K must have identical shapes"
-    assert q.shape[:-1] == v.shape[:-1], "Q, K, and V must have same B, H, N dims"
+    assert k.shape[:-1] == v.shape[:-1], "K, V must have same B, H, N dims"
+    assert q.shape[:2] == k.shape[:2], "Q, K, V must have same B, H dims"
+    assert q.shape[-1] == k.shape[-1], "Q, K must have same head dim"
     
     q, k, v = [x.contiguous() for x in [q, k, v]] #enforce contiguous qkv
-    B, H, N, d_k = q.shape
-    d_v = v.shape[-1]
-    q_flat = q.view(-1, N, d_k)
-    k_flat = k.view(-1, N, d_k)
-    v_flat = v.view(-1, N, d_v)
+    B, H, N_q, d_k = q.shape
+    N_kv, d_v = v.shape[-2], v.shape[-1]
+    q_flat = q.view(-1, N_q, d_k)
+    k_flat = k.view(-1, N_kv, d_k)
+    v_flat = v.view(-1, N_kv, d_v)
 
     scale = 1.0 / (d_k**(1/2))
-    o = torch.empty(v_flat.shape, device=v.device, dtype=v.dtype)
+    o = torch.empty((B*H, N_q, d_v), device=v.device, dtype=v.dtype)
 
-    grid = lambda meta: (triton.cdiv(N, meta["BLOCK_r"]), B*H)
+    grid = lambda meta: (triton.cdiv(N_q, meta["BLOCK_r"]), B*H)
     flash_attention_fwd_kernel[grid](q_flat, k_flat, v_flat, o,
                                      q_flat.stride(0), q_flat.stride(1), q_flat.stride(2),
                                      k_flat.stride(0), k_flat.stride(1), k_flat.stride(2),
                                      v_flat.stride(0), v_flat.stride(1), v_flat.stride(2),
                                      o.stride(0), o.stride(1), o.stride(2), 
-                                     N, scale, d_k, d_v,
+                                     N_q, N_kv, scale, d_k, d_v,
                                      BLOCK_r, BLOCK_c, causal)
-    return o.view(B, H, N, d_v)
+    return o.view(B, H, N_q, d_v)

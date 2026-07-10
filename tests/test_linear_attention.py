@@ -4,3 +4,6 @@ import torch
 from trkernels.bench.harness import benchmark
 import pytest
 import argparse
+
+def linear_attention_oracle(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor):
+    raise NotImplementedError
