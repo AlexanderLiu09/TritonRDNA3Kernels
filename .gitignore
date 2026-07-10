@@ -11,7 +11,7 @@ dist/
 *.egg-info/
 .pytest_cache/
 notebooks/scratch.ipynb
-
+**/.claude/
 # local characterization writeup, not committed
 w4a16_characterization.md
 # notebooks/Triton-Puzzles.ipynb
