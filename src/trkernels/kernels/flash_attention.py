@@ -85,6 +85,7 @@ def flash_attention_fwd_kernel(q_ptr, k_ptr, v_ptr, o_ptr,
     m = tl.full((BLOCK_r, 1), value=float('-inf'), dtype=tl.float32)
     o_acc = tl.zeros((BLOCK_r, d_v), dtype=tl.float32)
 
+    #NOTE: Check chache dir later to check where chunks are materialized
     for start_c in range(0, stop, BLOCK_c):
         idx_c = start_c + tl.arange(0, BLOCK_c)
         neg_inf_mask = (idx_c < N)[None, :]
