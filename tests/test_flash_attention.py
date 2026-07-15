@@ -31,13 +31,14 @@ def attention_oracle(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor,
     baseline; the M4 benchmark races the kernel against SDPA instead.
 
     Args:
-        q, k: (B, H, N, d_k) tensors (fp16 or bf16). 
-        v: (B, H, N, d_v)
+        q: (B, H, N_q, d_k) tensor (fp16 or bf16). 
+        k: (B, H, N_kv, d_k) 
+        v: (B, H, N_kv, d_v)
         causal: if True, mask key positions j > query position i (added at M2).
         sm_scale: softmax scale; defaults to 1/sqrt(d).
 
     Returns:
-        out: (B, H, N, d_v), same dtype as q.
+        out: (B, H, N_q, d_v), same dtype as q.
     """
     d = q.shape[-1]
     scale = sm_scale if sm_scale is not None else 1.0 / math.sqrt(d)

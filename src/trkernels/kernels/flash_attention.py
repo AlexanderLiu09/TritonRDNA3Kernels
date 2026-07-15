@@ -26,24 +26,29 @@ def flash_attention_fwd_kernel(q_ptr, k_ptr, v_ptr, o_ptr,
     caps its loop at its own diagonal (skipping fully-future key blocks) and masks
     keys j > i on the diagonal block.
 
-    Tensors are 3D (B*H, N, d): axis 0 = batch-head, 1 = sequence, 2 = head dim.
-        Q: (B*H, N, d_k), query chunks of (BLOCK_r, d_k)
-        K: (B*H, N, d_k), key   chunks of (BLOCK_c, d_k), loaded transposed to (d_k, BLOCK_c)
-        V: (B*H, N, d_v), value chunks of (BLOCK_c, d_v)
-        O: (B*H, N, d_v), output chunks of (BLOCK_r, d_v)
+    Tensors are 3D with axis 0 = batch-head, axis 1 = sequence, and axis 2 =
+    head dimension. Query and KV sequence lengths may differ.
+        Q: (B*H, N_q,  d_k), query chunks of (BLOCK_r, d_k)
+        K: (B*H, N_kv, d_k), key chunks of (BLOCK_c, d_k), loaded transposed
+           to (d_k, BLOCK_c)
+        V: (B*H, N_kv, d_v), value chunks of (BLOCK_c, d_v)
+        O: (B*H, N_q,  d_v), output chunks of (BLOCK_r, d_v)
 
     Args:
         q_ptr, k_ptr, v_ptr, o_ptr: pointers to the 3D Q, K, V, O tensors.
         stride_q0/q1/q2 ... stride_o0/o1/o2: batch-head/sequence/head-dim strides
             of each tensor. Each tensor uses its OWN axis-0 stride for the
             batch-head offset (required when d_k != d_v).
-        N: sequence length.
+        N_q: query sequence length.
+        N_kv: key/value sequence length.
         scale: softmax scale, folded into the scores (typically 1/sqrt(d_k)).
         d_k, d_v: query/key and value head dims (constexpr).
         BLOCK_r, BLOCK_c: query-row and key-col tile sizes (constexpr). Multiples
             of 16 keep tl.dot on the 16x16x16 WMMA path.
-        causal: if True, apply causal masking and skip fully-future key blocks
-            (constexpr, so non-causal specializes to a mask-free kernel).
+        causal: if True, apply diagonal causal masking and skip fully-future key
+            blocks. This mode currently assumes square prefill, N_q == N_kv.
+            KV-cache decode supplies no future keys, so it uses causal=False.
+            constexpr, so non-causal specializes to a mask-free kernel.
     """
     # Grid: axis 0 = query row-block; axis 1 = (batch, head) slice.
     pid_qo = tl.program_id(0)
@@ -121,19 +126,24 @@ def flash_attention_fwd(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, causa
     """Launch flash_attention_fwd_kernel to compute attention over a 4D batch.
 
     Flattens (B, H) into a single B*H program axis (attention is independent per
-    (b, h)); inputs are forced contiguous so the flatten is a zero-copy view with
-    canonical row-major strides.
+    (b, h)). Inputs are forced contiguous so the flatten is a zero-copy view with
+    canonical row-major strides. Query length N_q may differ from key/value length
+    N_kv, which supports one-token KV-cache decode.
 
     Args:
-        q: queries, shape (B, H, N, d_k).
-        k: keys, shape (B, H, N, d_k) (must match q's shape).
-        v: values, shape (B, H, N, d_v) (shares B, H, N with q; d_v may differ).
-        causal: if True, mask key positions j > query position i.
+        q: queries, shape (B, H, N_q, d_k).
+        k: keys, shape (B, H, N_kv, d_k). Must share B, H, and d_k with q.
+        v: values, shape (B, H, N_kv, d_v). Must share B, H, and N_kv with k;
+            d_v may differ from d_k.
+        causal: if True, mask key positions j > query position i. The current
+            diagonal mask is valid for square prefill only, where N_q == N_kv.
+            For decode with a KV cache, pass causal=False because the cache
+            contains only valid past and current keys.
         BLOCK_r, BLOCK_c: query-row and key-col tile sizes. Defaults are
             conservative for the RDNA3 LDS budget; re-tune in Phase 6.
 
     Returns:
-        out: attention output, shape (B, H, N, d_v), same dtype as v.
+        out: attention output, shape (B, H, N_q, d_v), same dtype as v.
     """
     assert k.shape[:-1] == v.shape[:-1], "K, V must have same B, H, N dims"
     assert q.shape[:2] == k.shape[:2], "Q, K, V must have same B, H dims"
@@ -149,7 +159,7 @@ def flash_attention_fwd(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, causa
     scale = 1.0 / (d_k**(1/2))
     o = torch.empty((B*H, N_q, d_v), device=v.device, dtype=v.dtype)
 
-    grid = lambda meta: (triton.cdiv(N_q, meta["BLOCK_r"]), B*H)
+    grid = lambda meta: (triton.cdiv(N_q, meta["BLOCK_r"]), B*H,)
     flash_attention_fwd_kernel[grid](q_flat, k_flat, v_flat, o,
                                      q_flat.stride(0), q_flat.stride(1), q_flat.stride(2),
                                      k_flat.stride(0), k_flat.stride(1), k_flat.stride(2),

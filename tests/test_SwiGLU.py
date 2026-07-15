@@ -31,10 +31,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--height",
                         type=int,
-                        default=16384)
+                        default=4096)
     parser.add_argument("--width",
                         type=int,
-                        default=4096)
+                        default=11008)
     args = parser.parse_args()
 
     size = (args.height, args.width)
