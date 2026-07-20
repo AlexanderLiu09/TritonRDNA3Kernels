@@ -90,8 +90,10 @@ accretion rather than by a leap.
    kernels are judged as a fraction of this.
 7. **VRAM budget: 16 GB.** This gates in-situ model work. A 9B model in BF16
    (~20 GB of weights) does not fit; the fits-in-16GB in-situ target is the
-   smaller family member (see Phase 5). Quantized inference (llama.cpp GGUF) of
-   the 9B fits but mixes poorly with a BF16 kernel, so it is a separate track.
+   smaller family member (see Phase 5). After BF16 4B correctness succeeds,
+   Transformers INT8 9B is a secondary module-swap target: quantized weights do
+   not change the BF16 GDN activation/FP32-state contract. GGUF/llama.cpp remains
+   separate because it does not expose the PyTorch module boundary.
 
 ## 2. Pipeline overview
 
@@ -181,8 +183,13 @@ is where the linear-attention kernel meets the real model.
    read) contribution.
 3. **Kernels**: `linear_attention_chunk` forward.
 4. **Oracle**: a simple recurrent linear-attention reference (write the naive
-   $O(T)$ recurrence in PyTorch; the chunkwise kernel must match it). FLA's plain
-   linear-attention path is a secondary cross-check, contingent on the scout.
+   $O(T)$ recurrence in PyTorch; the chunkwise kernel must match it under the
+   same explicit input/state/cast dtype contract). Measure output and final-state
+   relative Frobenius error separately, starting at $10^{-3}$ for FP16 and
+   $10^{-2}$ for BF16, with a denominator floor and maximum-absolute-error log.
+   FP64 is an optional small-shape algebra diagnostic, not a completion gate.
+   FLA's plain linear-attention path is a secondary cross-check, contingent on
+   the scout.
 5. **Metric**: latency at fixed $(B, H, T, d)$ and chunk size $C$.
 6. **Reading**: FLA chunkwise linear attention; the GLA blog/paper for the chunk
    decomposition notation. Match their notation in code and writeup.
@@ -216,16 +223,26 @@ is where the linear-attention kernel meets the real model.
    interleave of Gated DeltaNet linear-attention layers and full/gated attention
    layers (roughly three-quarters of the token-mixing layers are Gated DeltaNet).
    That means this kernel has a real, current host, and one that runs locally.
-   - **Fits-in-16GB path**: use the smaller family member (Qwen3.5-4B) in BF16 as
-     the in-situ integration target; the 9B in BF16 overflows the 16 GB budget.
-     The quantized 9B (llama.cpp GGUF) is a separate track and is not the vehicle
-     for BF16-kernel correctness work.
-   - **Match their variant, not a cousin.** Read the exact spec from the model's
-     `config.json`: `layer_types`, `full_attention_interval`, the GDN head config
-     (QK vs V head counts, head dim), the causal conv kernel width, the Q/K
-     normalization, and whether the FFN path is dense or MoE (this decides whether
-     the Phase 1 SwiGLU kernel drops in directly). Do not hardcode figures; the
-     config is the spec.
+   - **Primary correctness path**: use Qwen3.5-4B in BF16 for the first in-situ
+     module swap. Its inspected configuration uses 16 projected Q/K heads and 32
+     value heads, both with head dimension 128; the reference repeats each Q/K
+     head twice before the core. Core Q/K/V and output are BF16, while the
+     recurrent state is FP32 with shape `[B,32,128,128]`. Re-read `config.json`
+     when pinning the model revision; the checked-in config remains the spec.
+   - **Secondary scale path**: after BF16 4B passes, load Qwen3.5-9B through
+     Transformers with an INT8 weight backend such as bitsandbytes and repeat the
+     module-swap validation. Compare against the same stock INT8 9B model. Run a
+     load-and-one-forward scout first because bitsandbytes support for consumer
+     RDNA is a preview path and WSL2 behavior must be measured. INT8 changes the
+     weight-linears/backend, not the GDN core contract: projected activations stay
+     BF16 and recurrent state stays FP32.
+   - **No GGUF module swap**: a Q8 GGUF under llama.cpp does not expose the
+     PyTorch module boundary required for this Triton integration. Treat a
+     llama.cpp port as a separate, out-of-scope backend project.
+   - **Match their variant, not a cousin.** The inspected 4B/9B architecture is
+     32 layers in a repeated 3-GDN/1-full-attention pattern, with causal conv
+     width 4 and dense FFNs. Preserve the exact Q/K normalization, gating, and
+     layout behavior from the pinned Transformers implementation.
    - **Skip the vision tower.** These are VL models; run language-model-only to
      keep the VRAM budget for the language stack.
 6. **Metric**: correctness vs the recurrent reference is the headline. For in
@@ -332,8 +349,10 @@ Claude Code) to protect the timeline.
 
 1. Phase 0 to 3: oracle is a `torch` reference; metric is GB/s (memory-bound) or
    TFLOP/s (compute-bound).
-2. Phase 4a: oracle is a naive recurrent linear-attention reference; metric is
-   latency.
+2. Phase 4a: oracle is a dtype-matched naive recurrent linear-attention
+   reference; correctness is output/state relative Frobenius error plus maximum
+   absolute error, and the performance metric is latency. FP64 is only an
+   optional algebra diagnostic.
 3. Phase 4b and 5: oracle is FLA's **recurrent** form (not its chunk kernel);
    metric is latency, with correctness as the headline.
 4. Phase 5 in situ: oracle is the stock Qwen3.5 model's output; metric is
@@ -377,7 +396,9 @@ Claude Code) to protect the timeline.
    the box" becomes the documented result and the concrete justification for the
    from-scratch kernel. Resolved by the Phase 3 scout.
 7. **VRAM budget (gates Phase 5 in situ).** 16 GB. Use the 4B family member in
-   BF16 for in-situ kernel work; the 9B in BF16 does not fit.
+   BF16 for primary in-situ correctness; the 9B in BF16 does not fit. Attempt
+   Transformers INT8 9B only after a bitsandbytes ROCm/WSL2 feasibility scout,
+   and compare it against the same stock INT8 model.
 
 ## 8. Candidate extensions (not committed; gated on access and scope)
 

@@ -1,3 +1,6 @@
+# import os
+# os.environ['TRITON_INTERPRET'] = '1'
+
 import triton
 import triton.language as tl
 import torch
@@ -12,8 +15,6 @@ def naive_chunk_linear_attention_fwd_kernel(q_ptr, k_ptr, v_ptr, o_ptr, S_ptr,
                                stride_S0, stride_S1, stride_S2,
                                CHUNK_SIZE: tl.constexpr, d_k: tl.constexpr, d_v: tl.constexpr, 
                                BLOCK_QO_ROW: tl.constexpr, BLOCK_KV_ROW: tl.constexpr, BLOCK_SV_COL: tl.constexpr):
-    #TODO wrapper passes in CHUNK_SIZE chunks of Q/K/V/O and inital state, 
-    # kernel only computes linear attention for 1 chunk
     
     pid_col = tl.program_id(0)
     pid_bh = tl.program_id(1)
@@ -78,11 +79,11 @@ def naive_chunk_linear_attention_fwd_kernel(q_ptr, k_ptr, v_ptr, o_ptr, S_ptr,
                 P = tl.dot(q, k_T)
                 P = tl.where(causal_mask, P, 0.0)
 
-                o_acc = tl.dot(P, v, o_acc)
+                o_acc = tl.dot(P.to(v.dtype), v, o_acc)
                 k_block_ptr = tl.advance(k_block_ptr, (0, BLOCK_KV_ROW))
                 v_block_ptr = tl.advance(v_block_ptr, (BLOCK_KV_ROW, 0))
 
-        tl.store(o_block_ptr, o_acc, boundary_check=(0, 1))
+        tl.store(o_block_ptr, o_acc.to(o_ptr.dtype.element_ty), boundary_check=(0, 1))
         q_block_ptr = tl.advance(q_block_ptr, (BLOCK_QO_ROW, 0))
         o_block_ptr = tl.advance(o_block_ptr, (BLOCK_QO_ROW, 0))
 
@@ -107,6 +108,8 @@ def naive_chunk_linear_attention_fwd_kernel(q_ptr, k_ptr, v_ptr, o_ptr, S_ptr,
         v = tl.load(v_block_ptr, boundary_check=(0, 1), padding_option="zero")
         
         S += tl.dot(k_T, v)
+        k_block_ptr = tl.advance(k_block_ptr, (0, BLOCK_KV_ROW))
+        v_block_ptr = tl.advance(v_block_ptr, (BLOCK_KV_ROW, 0))
 
     tl.store(S_block_ptr, S, boundary_check=(0, 1))
 
@@ -121,6 +124,10 @@ def one_chunk_linear_attention_fwd(q: torch.Tensor, k: torch.Tensor, v: torch.Te
     q, k, v = [x.contiguous().view(B*H, N, -1) for x in [q, k, v]]
     d_v = v.shape[-1]
 
+    # print("DTYPES BEFORE KERNEL")
+    # print(v.dtype)
+    # print(q.dtype)
+    # print(k.dtype)
     if inital_state is None:
         S = torch.zeros((B*H, d_k, d_v), device=v.device, dtype=torch.float32)
     else:
