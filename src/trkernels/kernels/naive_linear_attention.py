@@ -15,6 +15,49 @@ def naive_chunk_linear_attention_fwd_kernel(q_ptr, k_ptr, v_ptr, o_ptr, S_ptr,
                                stride_S0, stride_S1, stride_S2,
                                CHUNK_SIZE: tl.constexpr, d_k: tl.constexpr, d_v: tl.constexpr, 
                                BLOCK_QO_ROW: tl.constexpr, BLOCK_KV_ROW: tl.constexpr, BLOCK_SV_COL: tl.constexpr):
+    """Compute one causal linear-attention chunk and update its state.
+
+    For the state ``S_i`` entering the chunk, the kernel computes
+
+        O_i = Q_i S_i + tril(Q_i K_i^T) V_i
+        S_{i+1} = S_i + K_i^T V_i
+
+    The output phase completes before the state update, so every query row uses
+    the state that entered the chunk. The launch grid is
+    ``(ceil(d_v / BLOCK_SV_COL), B * H)``. Each program owns one batch/head and
+    one tile of value/output columns. Consequently, programs for different
+    value-column tiles recompute the same ``Q_i K_i^T`` blocks.
+
+    Args:
+        q_ptr: Q with logical shape ``[B*H, CHUNK_SIZE, d_k]``.
+        k_ptr: K with logical shape ``[B*H, CHUNK_SIZE, d_k]``.
+        v_ptr: V with logical shape ``[B*H, CHUNK_SIZE, d_v]``.
+        o_ptr: Output buffer with logical shape
+            ``[B*H, CHUNK_SIZE, d_v]``.
+        S_ptr: FP32 recurrent state with logical shape ``[B*H, d_k, d_v]``.
+            It is overwritten in place with ``S_{i+1}``.
+        stride_q0, stride_q1, stride_q2: Q strides for batch/head, sequence,
+            and key dimensions.
+        stride_k0, stride_k1, stride_k2: K strides for batch/head, sequence,
+            and key dimensions.
+        stride_v0, stride_v1, stride_v2: V strides for batch/head, sequence,
+            and value dimensions.
+        stride_o0, stride_o1, stride_o2: Output strides for batch/head,
+            sequence, and value dimensions.
+        stride_S0, stride_S1, stride_S2: State strides for batch/head, key,
+            and value dimensions.
+        CHUNK_SIZE: Number of valid sequence positions in this launch.
+        d_k: Key/query head dimension.
+        d_v: Value/output head dimension.
+        BLOCK_QO_ROW: Number of query/output rows in a tile.
+        BLOCK_KV_ROW: Number of key/value rows in a tile.
+        BLOCK_SV_COL: Number of state/output columns owned by a program.
+
+    Q, K, and V are expected to use the same 16-bit floating-point dtype. The
+    FP32 state is narrowed to Q's dtype for ``Q_i S_i``; dot products accumulate
+    into FP32, and the stored output is narrowed to ``o_ptr``'s element type.
+    Boundary checks handle partial row and value-column tiles.
+    """
     
     pid_col = tl.program_id(0)
     pid_bh = tl.program_id(1)
@@ -120,6 +163,30 @@ def one_chunk_linear_attention_fwd(q: torch.Tensor, k: torch.Tensor, v: torch.Te
                                BLOCK_QO_ROW: int = 16, BLOCK_KV_ROW: int = 16,
                                BLOCK_SV_COL: int = 16,
                                inital_state: torch.Tensor = None):
+    """Run causal linear attention with the full sequence as one chunk.
+
+    This debugging wrapper flattens batch and head into one launch dimension,
+    launches :func:`naive_chunk_linear_attention_fwd_kernel` once with
+    ``CHUNK_SIZE=N``, and returns both the output and updated recurrent state.
+
+    Args:
+        q: Query tensor with shape ``[B, H, N, d_k]``.
+        k: Key tensor with shape ``[B, H, N, d_k]``.
+        v: Value tensor with shape ``[B, H, N, d_v]``.
+        BLOCK_QO_ROW: Number of query/output rows per kernel tile.
+        BLOCK_KV_ROW: Number of key/value rows per kernel tile.
+        BLOCK_SV_COL: Number of state/output columns per program.
+        inital_state: Optional state with shape ``[B, H, d_k, d_v]``. If it is
+            omitted, the wrapper starts from an FP32 zero state. If supplied,
+            it is copied into a new FP32 buffer and is not mutated.
+
+    Returns:
+        A pair ``(o, final_state)`` where ``o`` has shape
+        ``[B, H, N, d_v]`` and V's dtype, and ``final_state`` has shape
+        ``[B, H, d_k, d_v]`` and dtype FP32.
+
+    Q, K, and V are materialized as contiguous tensors before launch.
+    """
     assert q.shape == k.shape, "Q, K must have the same shape"
     assert q.shape[:-1] == v.shape[:-1], "Q, K, V must have same B, H, N dims"
 
@@ -154,6 +221,36 @@ def naive_chunk_linear_attention_fwd(q: torch.Tensor, k: torch.Tensor, v: torch.
                                BLOCK_QO_ROW: int = 16, BLOCK_KV_ROW: int = 16,
                                BLOCK_SV_COL: int = 16, CHUNK_SIZE: int = 64,
                                inital_state: torch.Tensor = None):
+    """Run causal linear attention as a host-side loop over sequence chunks.
+
+    The wrapper divides the sequence into chunks of at most ``CHUNK_SIZE`` and
+    launches :func:`naive_chunk_linear_attention_fwd_kernel` once per chunk.
+    The same FP32 state buffer is carried between launches. Launches on the
+    current PyTorch stream are ordered, so no host synchronization is required.
+    A shorter final chunk is passed to the kernel with its actual length.
+
+    Args:
+        q: Query tensor with shape ``[B, H, N, d_k]``.
+        k: Key tensor with shape ``[B, H, N, d_k]``.
+        v: Value tensor with shape ``[B, H, N, d_v]``.
+        BLOCK_QO_ROW: Number of query/output rows per kernel tile.
+        BLOCK_KV_ROW: Number of key/value rows per kernel tile.
+        BLOCK_SV_COL: Number of state/output columns per program.
+        CHUNK_SIZE: Positive maximum number of sequence positions per launch.
+            The wrapper launches ``ceil(N / CHUNK_SIZE)`` kernels.
+        inital_state: Optional state with shape ``[B, H, d_k, d_v]``. If it is
+            omitted, the recurrence starts from an FP32 zero state. If supplied,
+            it is copied into a new FP32 buffer and is not mutated.
+
+    Returns:
+        A pair ``(o, final_state)`` where ``o`` has shape
+        ``[B, H, N, d_v]`` and V's dtype, and ``final_state`` has shape
+        ``[B, H, d_k, d_v]`` and dtype FP32.
+
+    Q, K, and V are materialized as contiguous tensors once before chunking.
+    This wrapper is the launch-heavy correctness baseline for the later
+    persistent multi-chunk kernel.
+    """
     assert q.shape == k.shape, "Q, K must have the same shape"
     assert q.shape[:-1] == v.shape[:-1], "Q, K, V must have same B, H, N dims"
 
