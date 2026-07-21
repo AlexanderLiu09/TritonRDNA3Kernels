@@ -17,42 +17,42 @@ This phase should establish the matrix-state recurrence needed for later DeltaNe
 
 ## 2. Mathematical Definition
 
-Ignore feature maps for now, or assume they have already been applied to \(Q\) and \(K\).
+Ignore feature maps for now, or assume they have already been applied to $Q$ and $K$.
 
-For token \(t\), causal linear attention is defined by:
+For token $t$, causal linear attention is defined by:
 
-\[
+$$
 S_t = S_{t-1} + k_t^\top v_t
-\]
+$$
 
-\[
+$$
 o_t = q_t S_t
-\]
+$$
 
 Using row-vector conventions:
 
-\[
+$$
 q_t, k_t \in \mathbb{R}^{1 \times d_k}
-\]
+$$
 
-\[
+$$
 v_t, o_t \in \mathbb{R}^{1 \times d_v}
-\]
+$$
 
-\[
+$$
 S_t \in \mathbb{R}^{d_k \times d_v}
-\]
+$$
 
 The rank-one update has shape:
 
-\[
+$$
 k_t^\top v_t:
 (d_k \times 1)(1 \times d_v)
 \rightarrow
 d_k \times d_v
-\]
+$$
 
-The current token is included in its own output because the state update occurs before \(o_t\) is evaluated.
+The current token is included in its own output because the state update occurs before $o_t$ is evaluated.
 
 ---
 
@@ -60,17 +60,17 @@ The current token is included in its own output because the state update occurs 
 
 Use the following logical shapes:
 
-\[
+$$
 Q, K \in \mathbb{R}^{B \times H \times N \times d_k}
-\]
+$$
 
-\[
+$$
 V, O \in \mathbb{R}^{B \times H \times N \times d_v}
-\]
+$$
 
-\[
+$$
 S \in \mathbb{R}^{B \times H \times d_k \times d_v}
-\]
+$$
 
 For one batch/head pair, token vectors are stacked along rows:
 
@@ -110,7 +110,7 @@ Store the state logically as:
 S[b, h, d_k, d_v]
 ```
 
-The \(d_v\) dimension should preferably be contiguous because the planned kernel parallelizes over blocks of state/output columns.
+The $d_v$ dimension should preferably be contiguous because the planned kernel parallelizes over blocks of state/output columns.
 
 ### 3.1 Logical and physical layout contract
 
@@ -151,23 +151,23 @@ described in Section 21 before the core transition is called.
 
 ## 4. Chunkwise Formulation
 
-Split the sequence into chunks of at most \(C\) tokens.
+Split the sequence into chunks of at most $C$ tokens.
 
-For chunk \(i\):
+For chunk $i$:
 
-\[
+$$
 Q_i, K_i \in \mathbb{R}^{C_i \times d_k}
-\]
+$$
 
-\[
+$$
 V_i, O_i \in \mathbb{R}^{C_i \times d_v}
-\]
+$$
 
-where \(C_i \le C\), particularly for the final partial chunk.
+where $C_i \le C$, particularly for the final partial chunk.
 
-Let \(S_i\) be the state entering chunk \(i\). Then:
+Let $S_i$ be the state entering chunk $i$. Then:
 
-\[
+$$
 O_i
 =
 Q_i S_i
@@ -175,33 +175,33 @@ Q_i S_i
 \left[
 \operatorname{tril}(Q_i K_i^\top)
 \right]V_i
-\]
+$$
 
 and:
 
-\[
+$$
 S_{i+1}
 =
 S_i + K_i^\top V_i
-\]
+$$
 
 The output has two components:
 
 ### Inter-chunk contribution
 
-\[
+$$
 Q_i S_i
-\]
+$$
 
 This represents every token before the current chunk, compressed into the entering matrix state.
 
 ### Intra-chunk contribution
 
-\[
+$$
 \left[
 \operatorname{tril}(Q_i K_i^\top)
 \right]V_i
-\]
+$$
 
 This represents causal interactions among tokens inside the current chunk.
 
@@ -232,9 +232,9 @@ In FlashAttention, each query-row block owns independent online-softmax state. T
 
 In linear attention, all query rows in a batch/head use the same evolving matrix state:
 
-\[
+$$
 S_0 \rightarrow S_1 \rightarrow S_2 \rightarrow \cdots
-\]
+$$
 
 If separate programs owned different Q row blocks, they would either:
 
@@ -247,15 +247,15 @@ Therefore, Q row blocks should initially be processed sequentially inside each p
 
 The state columns are independent:
 
-\[
+$$
 S_{:,j}
 \mathrel{+}=
 K_i^\top V_{i,:,j}
-\]
+$$
 
-Likewise, output column \(j\) depends only on state column \(j\) and value column \(j\).
+Likewise, output column $j$ depends only on state column $j$ and value column $j$.
 
-Split the \(d_v\) dimension into blocks of size `BLOCK_SV_COL`:
+Split the $d_v$ dimension into blocks of size `BLOCK_SV_COL`:
 
 ```text
 Full state S
@@ -272,26 +272,26 @@ Full state S
 
 Each program owns:
 
-\[
+$$
 S_{\text{tile}}
 \in
 \mathbb{R}^{d_k \times BLOCK\_SV\_COL}
-\]
+$$
 
 and computes the corresponding output columns:
 
-\[
+$$
 O[:,v_0:v_1]
-\]
+$$
 
 A conceptual grid is:
 
-\[
+$$
 \left(
 \left\lceil \frac{d_v}{BLOCK\_SV\_COL} \right\rceil,
 B \cdot H
 \right)
-\]
+$$
 
 The exact grid-axis ordering may vary, but ownership should remain:
 
@@ -343,11 +343,11 @@ Blocking controls live tensor sizes and register pressure. It does not alter the
 
 The first Triton kernel should implement only one chunk transition:
 
-\[
+$$
 (Q_i,K_i,V_i,S_i)
 \longrightarrow
 (O_i,S_{i+1})
-\]
+$$
 
 Its responsibilities are:
 
@@ -356,7 +356,7 @@ Its responsibilities are:
 3. Update the state using that chunk.
 4. Store the outgoing state tile.
 
-The kernel should accept a chunk length \(C_i \le CHUNK\_SIZE\), since the final chunk may be partial.
+The kernel should accept a chunk length $C_i \le CHUNK\_SIZE$, since the final chunk may be partial.
 
 The model-facing operation should expose semantics similar to:
 
@@ -400,19 +400,19 @@ load S_i[:, v_start:v_end]
 
 For each Q row block in the chunk:
 
-\[
+$$
 Q_b
 \in
 \mathbb{R}^{BLOCK\_QO\_ROW \times d_k}
-\]
+$$
 
 Start the output accumulator with the inter-chunk term:
 
-\[
+$$
 A
 =
 Q_b S_{\text{tile}}
-\]
+$$
 
 Shapes:
 
@@ -428,23 +428,23 @@ Then loop over K/V row blocks in the same chunk.
 
 For each K/V block:
 
-\[
+$$
 K_b
 \in
 \mathbb{R}^{BLOCK\_KV\_ROW \times d_k}
-\]
+$$
 
-\[
+$$
 V_b^{tile}
 \in
 \mathbb{R}^{BLOCK\_KV\_ROW \times BLOCK\_SV\_COL}
-\]
+$$
 
 Compute:
 
-\[
+$$
 P_b = Q_b K_b^\top
-\]
+$$
 
 with shape:
 
@@ -458,11 +458,11 @@ with shape:
 
 Apply the causal and validity masks, then accumulate:
 
-\[
+$$
 A
 \mathrel{+}=
 P_b V_b^{tile}
-\]
+$$
 
 with shape:
 
@@ -482,11 +482,11 @@ Only after every Q row block has computed its output using the original entering
 
 Loop over K/V token-row blocks again:
 
-\[
+$$
 S_{\text{tile}}
 \mathrel{+}=
 K_b^\top V_b^{tile}
-\]
+$$
 
 Shapes:
 
@@ -500,7 +500,7 @@ Shapes:
 
 K and V are blocked along matching token rows because that is the shared reduction dimension.
 
-V is additionally restricted to the current program's \(d_v\) column tile.
+V is additionally restricted to the current program's $d_v$ column tile.
 
 K is **not** blocked by columns to match V's column block. The dimensions play different roles:
 
@@ -516,7 +516,7 @@ Finally, write the updated state tile.
 
 ## 9. Correct Ordering Constraint
 
-Every Q row block in chunk \(i\) must use the same entering state \(S_i\).
+Every Q row block in chunk $i$ must use the same entering state $S_i$.
 
 Correct order:
 
@@ -613,11 +613,11 @@ store final state tile once
 
 The persistent version should preserve the same external operation semantics:
 
-\[
+$$
 (Q,K,V,S_{\text{initial}})
 \longrightarrow
 (O,S_{\text{final}})
-\]
+$$
 
 ### Advantages
 
@@ -643,9 +643,9 @@ The single-chunk wrapper implementation should remain as a debugging and correct
 
 An optional middle ground is to process a fixed number of chunks per launch:
 
-\[
+$$
 G = \text{chunks per kernel invocation}
-\]
+$$
 
 For example:
 
@@ -657,9 +657,9 @@ launch 2: chunks 8-11
 
 Possible values:
 
-\[
+$$
 G \in \{1,2,4,8,\text{all chunks}\}
-\]
+$$
 
 This creates an additional tuning axis between:
 
@@ -735,7 +735,7 @@ Treat the following as separate masks.
 key_position <= query_position
 ```
 
-This is applied to the \(QK^\top\) tile.
+This is applied to the $QK^\top$ tile.
 
 ### 14.2 Query validity
 
@@ -753,9 +753,9 @@ key_position < valid_chunk_length
 
 Invalid K/V rows must not contribute to:
 
-- \(QK^\top\);
+- $QK^\top$;
 - intra-chunk output;
-- \(K^\top V\);
+- $K^\top V$;
 - final state.
 
 ### 14.4 Output/state-column validity
@@ -766,23 +766,23 @@ value_column < d_v
 
 This is needed when:
 
-\[
+$$
 d_v \bmod BLOCK\_SV\_COL \ne 0
-\]
+$$
 
 ### 14.5 Block tails
 
 The design should not silently assume:
 
-\[
+$$
 CHUNK\_SIZE \bmod BLOCK\_QO\_ROW = 0
-\]
+$$
 
 or:
 
-\[
+$$
 CHUNK\_SIZE \bmod BLOCK\_KV\_ROW = 0
-\]
+$$
 
 unless those restrictions are deliberately enforced by assertions in the wrapper.
 
@@ -897,9 +897,9 @@ It is an intentional first-version tradeoff for:
 - lower live-tensor pressure;
 - easier correctness debugging.
 
-### 16.2 Redundant QK computation across \(d_v\) programs
+### 16.2 Redundant QK computation across $d_v$ programs
 
-Each \(d_v\)-tile program independently computes the same \(QK^\top\) tiles, even though \(QK^\top\) does not depend on the output-column tile.
+Each $d_v$-tile program independently computes the same $QK^\top$ tiles, even though $QK^\top$ does not depend on the output-column tile.
 
 This is the cost of independent state-column ownership and avoiding cross-program reductions.
 
@@ -909,9 +909,9 @@ Do not optimize this before profiling.
 
 Each program owns:
 
-\[
+$$
 [d_k, BLOCK\_SV\_COL]
-\]
+$$
 
 state elements.
 
@@ -936,7 +936,7 @@ Only after the baseline is correct:
 
 ### 17.1 Fuse the state update into the final Q-block K/V scan
 
-Once the last Q block has consumed the old state through \(Q_bS_i\), no later Q block needs \(S_i\).
+Once the last Q block has consumed the old state through $Q_bS_i$, no later Q block needs $S_i$.
 
 It may therefore be possible to update the state during that final K/V scan and eliminate the dedicated second scan.
 
@@ -1033,11 +1033,11 @@ The persistent kernel must match the wrapper-level Triton version as well as the
 
 Measure output and final-state errors separately using relative Frobenius norm:
 
-\[
+$$
 e_{rel}(X, X_{ref}) =
 \frac{\lVert X-X_{ref}\rVert_F}
 {\max(\lVert X_{ref}\rVert_F, \epsilon)}.
-\]
+$$
 
 Use a small denominator floor such as `epsilon=1e-8` to avoid unstable relative
 errors when the reference is nearly zero. Starting tolerances are:
@@ -1085,20 +1085,20 @@ Use a staged test matrix.
 
 ### Stage 1: Single token
 
-- \(N=1\)
+- $N=1$
 - zero initial state
 - verify self-contribution and final state
 
 ### Stage 2: One full chunk
 
-- \(N=CHUNK\_SIZE\)
+- $N=CHUNK\_SIZE$
 - one batch/head
-- \(d_k=d_v\)
+- $d_k=d_v$
 - zero initial state
 
 ### Stage 3: Nonzero initial state
 
-This isolates the inter-chunk term \(QS_i\).
+This isolates the inter-chunk term $QS_i$.
 
 ### Stage 4: Multiple wrapper-level chunks
 
@@ -1108,9 +1108,9 @@ Verify state propagation across launches.
 
 Test:
 
-\[
+$$
 d_k \ne d_v
-\]
+$$
 
 This catches assumptions that output/state shapes are square.
 
@@ -1118,23 +1118,23 @@ This catches assumptions that output/state shapes are square.
 
 Test:
 
-\[
+$$
 N \bmod CHUNK\_SIZE \ne 0
-\]
+$$
 
 ### Stage 7: Block tails
 
 Test:
 
-\[
+$$
 CHUNK\_SIZE \bmod BLOCK\_QO\_ROW \ne 0
-\]
+$$
 
 and:
 
-\[
+$$
 CHUNK\_SIZE \bmod BLOCK\_KV\_ROW \ne 0
-\]
+$$
 
 unless these are explicitly unsupported configurations.
 
@@ -1142,9 +1142,9 @@ unless these are explicitly unsupported configurations.
 
 Test:
 
-\[
+$$
 d_v \bmod BLOCK\_SV\_COL \ne 0
-\]
+$$
 
 ### Stage 9: Multiple batches and heads
 
@@ -1222,8 +1222,8 @@ Sweep:
 - batch size;
 - number of heads;
 - sequence length;
-- \(d_k\);
-- \(d_v\);
+- $d_k$;
+- $d_v$;
 - chunk size;
 - Q-row block size;
 - K/V-row block size;
@@ -1399,19 +1399,19 @@ Later kernels can retain the same state-transition structure:
 
 ### DeltaNet
 
-\[
+$$
 (Q_i,K_i,V_i,\beta_i,S_i)
 \rightarrow
 (O_i,S_{i+1})
-\]
+$$
 
 ### Gated DeltaNet
 
-\[
+$$
 (Q_i,K_i,V_i,\beta_i,g_i,S_i)
 \rightarrow
 (O_i,S_{i+1})
-\]
+$$
 
 The chunk transition becomes mathematically more complex, but the wrapper can still pass the outgoing state from one chunk into the next.
 

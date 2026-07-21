@@ -12,9 +12,9 @@ INITAL_STATE = [True, False]
 Bs = [1, 3, 12, 64]
 Hs = [1, 3, 12, 64]
 
-Ns = [64, 128, 200, 257]
-d_ks = [32, 64]
-d_vs = [32, 64]
+Ns = [64, 128, 200, 257, 1024]
+d_ks = [32, 64, 128]
+d_vs = [32, 64, 128]
 
 
 def linear_attention_recurrent_oracle(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, 
@@ -28,6 +28,7 @@ def linear_attention_recurrent_oracle(q: torch.Tensor, k: torch.Tensor, v: torch
     B, H, N, d_k = q.shape
     d_v = v.shape[-1]
     o = torch.empty(v.shape, device=v.device, dtype=torch.float32)
+    #print(o.shape)
     if S is None:
         S_final = torch.zeros((B, H, d_k, d_v), device=v.device, dtype=torch.float32)
     else:
@@ -38,7 +39,7 @@ def linear_attention_recurrent_oracle(q: torch.Tensor, k: torch.Tensor, v: torch
         v_t = v[:, :, t, None].float() #(B, H, 1, d_v)
 
         S_final += k_t.transpose(-1, -2) @ v_t #(B, H, d_k, d_v)
-        o[:, :, t, :] = q_t @ S_final
+        o[:, :, t, None] = q_t @ S_final
     return o.to(v.dtype), S_final
 
 def linear_attention_parrallel_checker(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor,
@@ -59,12 +60,12 @@ def _frobenius_err(kernel_out: torch.Tensor, ref_out: torch.Tensor) -> torch.Ten
     return torch.norm((kernel_out - ref_out).float()) / torch.norm(ref_out.float())
 
 @pytest.mark.parametrize("dtype", DTYPES)
-# @pytest.mark.parametrize("B", Bs)
-# @pytest.mark.parametrize("H", Hs)
-# @pytest.mark.parametrize("N", Ns)
-# @pytest.mark.parametrize("d_k", d_ks)
-# @pytest.mark.parametrize("d_v", d_vs)
-@pytest.mark.parametrize("B, H, N, d_k, d_v", [(1, 1, 128, 64, 64)])
+@pytest.mark.parametrize("B", Bs)
+@pytest.mark.parametrize("H", Hs)
+@pytest.mark.parametrize("N", Ns)
+@pytest.mark.parametrize("d_k", d_ks)
+@pytest.mark.parametrize("d_v", d_vs)
+#@pytest.mark.parametrize("B, H, N, d_k, d_v", [(1, 1, 128, 64, 64)])
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="No ROCm/cuda device detected")
 def test_one_chunk_linear_attention_blank_start(B, H, N, d_k, d_v, dtype):
     q = torch.randn((B, H, N, d_k), device="cuda", dtype=dtype)
@@ -78,8 +79,53 @@ def test_one_chunk_linear_attention_blank_start(B, H, N, d_k, d_v, dtype):
     assert err_o < _frobenius_tol(dtype)
 
     err_S = _frobenius_err(kernel_out_S, ref_out_S)
-    assert err_S < _frobenius_tol(dtype)
+    assert err_S < 1e-3 #for fp32
 
+@pytest.mark.parametrize("dtype", DTYPES)
+@pytest.mark.parametrize("B", Bs)
+@pytest.mark.parametrize("H", Hs)
+@pytest.mark.parametrize("N", Ns)
+@pytest.mark.parametrize("d_k", d_ks)
+@pytest.mark.parametrize("d_v", d_vs)
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="No ROCm/cuda device detected")
+def test_one_chunk_linear_attention_rand_start(B, H, N, d_k, d_v, dtype):
+    q = torch.randn((B, H, N, d_k), device="cuda", dtype=dtype)
+    k = torch.randn((B, H, N, d_k), device="cuda", dtype=dtype)
+    v = torch.randn((B, H, N, d_v), device="cuda", dtype=dtype)
+    S = torch.randn((B, H, d_k, d_v), device="cuda", dtype=torch.float32)
+
+    ref_out_o, ref_out_S = linear_attention_recurrent_oracle(q, k, v, S)
+    kernel_out_o, kernel_out_S = one_chunk_linear_attention_fwd(q, k, v, inital_state=S)
+
+    err_o = _frobenius_err(kernel_out_o, ref_out_o)
+    assert err_o < _frobenius_tol(dtype)
+
+    err_S = _frobenius_err(kernel_out_S, ref_out_S)
+    assert err_S < 1e-3 #for fp32
+
+@pytest.mark.parametrize("dtype", DTYPES)
+@pytest.mark.parametrize("B", Bs)
+@pytest.mark.parametrize("H", Hs)
+@pytest.mark.parametrize("N", Ns)
+@pytest.mark.parametrize("d_k", d_ks)
+@pytest.mark.parametrize("d_v", d_vs)
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="No ROCm/cuda device detected")
+def test_naive_chunk_linear_attention_rand_start(B, H, N, d_k, d_v, dtype):
+    q = torch.randn((B, H, N, d_k), device="cuda", dtype=dtype)
+    k = torch.randn((B, H, N, d_k), device="cuda", dtype=dtype)
+    v = torch.randn((B, H, N, d_v), device="cuda", dtype=dtype)
+    S = torch.randn((B, H, d_k, d_v), device="cuda", dtype=torch.float32)
+
+    ref_out_o, ref_out_S = linear_attention_recurrent_oracle(q, k, v, S)
+    kernel_out_o, kernel_out_S = naive_chunk_linear_attention_fwd(q, k, v, inital_state=S)
+
+    err_o = _frobenius_err(kernel_out_o, ref_out_o)
+    assert not err_o.isnan().any(), f"O contains nans"
+    assert err_o < _frobenius_tol(dtype)
+
+    err_S = _frobenius_err(kernel_out_S, ref_out_S)
+    assert not err_S.isnan().any(), f"S containts nans"
+    assert err_S < 1e-3 #for fp32
 
 @pytest.mark.parametrize("dtype", DTYPES)
 @pytest.mark.parametrize("B", Bs)
