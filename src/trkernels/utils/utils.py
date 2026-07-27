@@ -2,6 +2,7 @@ import os
 import triton
 import triton.language as tl
 from IPython.core.debugger import set_trace
+import torch
 
 def check_tensors_gpu_ready(*tensors):
     for t in tensors:
@@ -88,3 +89,14 @@ def get_2d_mask_from_prev(mask_horiz, mask_vert):
         tl.tensor: 2d boolean mask for current block
     """
     return mask_horiz[None, :] & mask_vert[:, None]
+
+def _frobenius_tol(dtype):
+    return 1e-3 if dtype == torch.float16 else 1e-2   
+
+def _frobenius_err(kernel_out: torch.Tensor, ref_out: torch.Tensor) -> torch.Tensor:
+    """Relative Frobenius error ||kernel - ref|| / ||ref||, computed in fp32."""
+    return torch.norm((kernel_out - ref_out).float()) / torch.norm(ref_out.float())
+
+def shape_check(**kwargs):
+    for name in kwargs.keys():
+        print(f"{name} shape: {kwargs[name].shape}")

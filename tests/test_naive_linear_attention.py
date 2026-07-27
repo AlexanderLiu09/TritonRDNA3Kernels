@@ -101,10 +101,7 @@ def linear_attention_parrallel_checker(q: torch.Tensor, k: torch.Tensor, v: torc
                                        S: torch.Tensor):
     N = q.shape[-2]
     qf, kf, vf = [x.float() for x in [q, k, v]]
-    P = qf @ kf.transpose(-1, -2)
-
-    mask = torch.triu(torch.ones((N, N), device=qf.device, dtype=torch.bool), diagonal=1)
-    P = torch.masked_fill(P, mask, 0.0)
+    P = (qf @ kf.transpose(-1, -2)).tril_()
     return (qf @ S.float() + P @ vf).to(v.dtype)
 
 def _frobenius_tol(dtype):
@@ -153,7 +150,7 @@ def test_one_chunk_linear_attention_blank_start(B, H, N, d_k, d_v, dtype):
     assert err_o < _frobenius_tol(dtype)
 
     err_S = _frobenius_err(kernel_out_S, ref_out_S)
-    assert err_S < 1e-3 #for fp32
+    assert err_S < 1e-4 #for fp32
 
 @pytest.mark.parametrize("dtype", DTYPES)
 @pytest.mark.parametrize("B", Bs)
@@ -175,7 +172,7 @@ def test_one_chunk_linear_attention_rand_start(B, H, N, d_k, d_v, dtype):
     assert err_o < _frobenius_tol(dtype)
 
     err_S = _frobenius_err(kernel_out_S, ref_out_S)
-    assert err_S < 1e-3 #for fp32
+    assert err_S < 1e-4 #for fp32
 
 @pytest.mark.parametrize("dtype", DTYPES)
 @pytest.mark.parametrize("inital_state", INITAL_STATE_EXISTS)
@@ -204,7 +201,7 @@ def test_naive_linear_attention(B, H, N, d_k, d_v, dtype, inital_state, CHUNK_SI
 
     err_S = _frobenius_err(kernel_out_S, ref_out_S)
     assert not err_S.isnan().any(), f"S containts nans"
-    assert err_S < 1e-3 #for fp32
+    assert err_S < 1e-4 #for fp32
 
 @pytest.mark.parametrize("dtype", DTYPES)
 @pytest.mark.parametrize("inital_state", INITAL_STATE_EXISTS)
@@ -234,17 +231,17 @@ def test_naive_linear_attention_chunk_invariance(B, H, N, d_k, d_v, dtype, inita
 
     err_S = _frobenius_err(kernel_0_out_S, kernel_1_out_S)
     assert not err_S.isnan().any(), f"S containts nans"
-    assert err_S < 1e-3 #for fp32
+    assert err_S < 1e-4 #for fp32
 
-@pytest.mark.parametrize("dtype", DTYPES)
-@pytest.mark.parametrize("B", Bs)
-@pytest.mark.parametrize("H", Hs)
-@pytest.mark.parametrize("N", Ns)
-@pytest.mark.parametrize("d_k", d_ks)
-@pytest.mark.parametrize("d_v", d_vs)
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="No ROCm/cuda device detected")
-def test_linear_attention(B, H, N, d_k, d_v, dtype):
-    raise NotImplementedError
+# @pytest.mark.parametrize("dtype", DTYPES)
+# @pytest.mark.parametrize("B", Bs)
+# @pytest.mark.parametrize("H", Hs)
+# @pytest.mark.parametrize("N", Ns)
+# @pytest.mark.parametrize("d_k", d_ks)
+# @pytest.mark.parametrize("d_v", d_vs)
+# @pytest.mark.skipif(not torch.cuda.is_available(), reason="No ROCm/cuda device detected")
+# def test_linear_attention(B, H, N, d_k, d_v, dtype):
+#     raise NotImplementedError
 
 
 def bench_naive_linear_attention(B: int, H: int, N: int, d_k: int,

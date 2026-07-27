@@ -13,5 +13,5 @@ def naive_delta_net_fwd_kernel():
 def one_chunk_delta_net_fwd():
     raise NotImplementedError
 
-def naive_delta_new_fwd():
+def naive_delta_net_fwd():
     raise NotImplementedError
