@@ -38,11 +38,10 @@ def delta_net_reccurent_oracle(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor
         q_t = q[:, :, t, None].float() #(B, H, 1, d_k)
         k_t = k[:, :, t, None].float() #(B, H, 1, d_k)
         v_t = v[:, :, t, None].float() #(B, H, 1, d_v)
-        beta_t = beta[:, :, t].item()
-
+        beta_t = beta[:, :, t, None, None].float() #(B, H, 1, 1), broadcasts over the trailing matrix dims
         k_t_tranpose = k_t.transpose(-1, -2)
         mul = I - beta_t * (k_t_tranpose @ k_t)
-        add = beta_t * k_t_tranpose @ v_t
+        add = (beta_t * k_t_tranpose) @ v_t
 
         S = mul @ S + add
         o[:, :, t, None] = q_t @ S
@@ -52,28 +51,28 @@ def delta_net_reccurent_oracle(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor
 def delta_net_one_chunk_oracle(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, 
                                beta: torch.Tensor, S: torch.Tensor = None, independent_call: bool = True):
     B, H, CHUNK_SIZE, d_k = q.shape
+    out_dtype = v.dtype
     q, k, v = [x.float() for x in [q, k, v]]
     d_v = v.shape[-1]
     k_tranpose = k.transpose(-1, -2)
-    
-    if independent_call:
-        if S is None:
-            S = torch.zeros((B, H, d_k, d_v), device=v.device, dtype=torch.float32)
-        else:
-            S = S.float().clone()
+
+    if S is None:
+        S = torch.zeros((B, H, d_k, d_v), device=v.device, dtype=torch.float32)
+    elif independent_call:
+        S = S.float().clone() #NOTE: only clone when we own S; the chunkwise driver wants its S updated in place
 
     I = torch.eye(CHUNK_SIZE, device=v.device).expand((B, H, CHUNK_SIZE, CHUNK_SIZE))
-    D = torch.diag_embed(beta)
+    D = torch.diag_embed(beta.float())
     A = (-D @ k @ k_tranpose).tril_(-1)
 
-    #TD = torch.linalg.solve_triangular((I - A), D, upper=False) #NOTE: using solve_triangular since I - A is lower triangular and has all ones on the diag
-    TD = torch.linalg.solve((I - A), D)
+    TD = torch.linalg.solve_triangular((I - A), D, upper=False) #NOTE: using solve_triangular since I - A is lower triangular and has all ones on the diag
+    #TD = torch.linalg.solve((I - A), D)
     W, U = TD @ k, TD @ v
     R = (U - W @ S)
     o = q @ S + (q @ k_tranpose).tril_() @ R
     S += k_tranpose @ R
 
-    return o.to(v.dtype), S
+    return o.to(out_dtype), S
 
 def delta_net_chunkwise_oracle(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, 
                                beta: torch.Tensor, S: torch.Tensor = None, CHUNK_SIZE: int = 64):
@@ -115,7 +114,7 @@ if __name__ == "__main__":
     S = torch.randn(S_shape, device="cuda", dtype=torch.float32)
     beta = torch.sigmoid(torch.randn((args.B, args.H, args.N), device="cuda", dtype=torch.float32))
 
-    q, k, v = [F.normalize(x, p=2, dim=-1).to(x.dtype) for x in[q, k, v]]
+    q, k = [F.normalize(x, p=2, dim=-1).to(x.dtype) for x in[q, k]]
 
     reccur_out_o, reccur_out_s = delta_net_reccurent_oracle(q, k, v, beta, S)
     chunk_out_o, chunk_out_s = delta_net_chunkwise_oracle(q, k, v, beta, S)
