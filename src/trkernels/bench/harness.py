@@ -41,13 +41,28 @@ class BenchResult:
 
     Attributes that do not apply to a given kernel are ``None``: a memory-bound
     kernel passes ``bytes_moved`` and gets ``gb_s`` / ``pct_peak``; a
-    compute-bound kernel passes ``flops`` and gets ``tflop_s``.
+    compute-bound kernel passes ``flops`` and gets ``tflop_s``; the occupancy
+    fields are populated only when ``benchmark`` is given a ``kernel`` to read
+    them from.
     """
 
     ms: float
     gb_s: Optional[float] = None
     pct_peak: Optional[float] = None
     tflop_s: Optional[float] = None
+    n_regs: Optional[int] = None
+    n_spills: Optional[int] = None
+    lds_bytes: Optional[int] = None
+
+    @property
+    def spilling(self) -> bool:
+        """True when the compiler spilled registers to scratch memory.
+
+        On RDNA3 wave32 a nonzero spill count dominates every other effect worth
+        tuning, so this is the first thing to check before attributing a
+        slowdown to anything else (results/transpose_study.md section 1).
+        """
+        return bool(self.n_spills)
 
     def __str__(self) -> str:
         parts = [f"{self.ms:.4f} ms"]
@@ -55,6 +70,15 @@ class BenchResult:
             parts.append(f"{self.gb_s:.1f} GB/s ({self.pct_peak:.1f}% of peak)")
         if self.tflop_s is not None:
             parts.append(f"{self.tflop_s:.2f} TFLOP/s")
+        if self.n_regs is not None or self.n_spills is not None:
+            occ = []
+            if self.n_regs is not None:
+                occ.append(f"{self.n_regs} regs")
+            if self.n_spills is not None:
+                occ.append(f"{self.n_spills} spills")
+            if self.lds_bytes is not None:
+                occ.append(f"{self.lds_bytes} B LDS")
+            parts.append(", ".join(occ))
         return " | ".join(parts)
 
 
@@ -75,11 +99,41 @@ def pct_of_peak(gb_s: float) -> float:
     return 100.0 * gb_s / PEAK_BANDWIDTH_GB_S
 
 
+def kernel_stats(compiled: object) -> Optional[dict]:
+    """Pull register/spill/LDS counts off a Triton ``CompiledKernel``.
+
+    These come from the compiler, not from a run, so they are exact rather than
+    sampled. ``n_spills`` is the one to watch: it counts 32-bit scratch slots
+    the register allocator could not keep in VGPRs, and on RDNA3 wave32 any
+    nonzero value swamps the effects you would otherwise be tuning.
+
+    Args:
+        compiled: the object a Triton launch returns, i.e. the value of
+            ``my_kernel[grid](...)``.
+
+    Returns:
+        ``{"n_regs", "n_spills", "lds_bytes"}``, or ``None`` if the object is
+        not a compiled Triton kernel. Returning ``None`` rather than raising
+        keeps this usable on a ``fn`` that wraps a torch op or a Triton
+        autotuner, where there is no single kernel to report on.
+    """
+    if compiled is None:
+        return None
+    n_regs = getattr(compiled, "n_regs", None)
+    n_spills = getattr(compiled, "n_spills", None)
+    if n_regs is None and n_spills is None:
+        return None
+    metadata = getattr(compiled, "metadata", None)
+    lds_bytes = getattr(metadata, "shared", None) if metadata is not None else None
+    return {"n_regs": n_regs, "n_spills": n_spills, "lds_bytes": lds_bytes}
+
+
 def benchmark(
     fn: Callable[[], object],
     *,
     bytes_moved: Optional[float] = None,
     flops: Optional[float] = None,
+    kernel: object = None,
     **do_bench_kwargs,
 ) -> BenchResult:
     """Time ``fn`` and report latency plus the throughput that applies.
@@ -92,6 +146,14 @@ def benchmark(
             read x, read y, write out -- plan.md Phase 0 metric).
         flops: total floating-point ops per call. If given, the result carries
             ``tflop_s`` (e.g. a matmul does ``2 * M * N * K``).
+        kernel: where to read ``n_regs`` / ``n_spills`` / ``lds_bytes`` from.
+            Leave as ``None`` to skip. Pass a compiled kernel (the value a
+            Triton launch returns) to read them off it, or the string
+            ``"auto"`` to call ``fn()`` once and read them off its return
+            value. ``"auto"`` works when ``fn`` is the usual
+            ``lambda: my_kernel[grid](...)``, since that lambda returns the
+            compiled kernel; it costs one extra launch, and silently reports
+            nothing when ``fn`` returns something else.
         **do_bench_kwargs: passed through to ``triton.testing.do_bench``
             (e.g. ``warmup``, ``rep``, ``quantiles``, ``return_mode``).
 
@@ -101,11 +163,16 @@ def benchmark(
 
     Returns:
         A :class:`BenchResult`. ``ms`` is always present; throughput fields are
-        present only for the metric(s) whose inputs were supplied.
+        present only for the metric(s) whose inputs were supplied, and the
+        occupancy fields only when ``kernel`` was given.
     """
     # Imported lazily so importing the harness (and running the unit-conversion
     # tests) does not require a GPU / the ROCm Triton wheel.
     import triton
+
+    stats = None
+    if kernel is not None:
+        stats = kernel_stats(fn() if kernel == "auto" else kernel)
 
     ms = triton.testing.do_bench(fn, **do_bench_kwargs)
 
@@ -114,7 +181,8 @@ def benchmark(
     if isinstance(ms, (tuple, list)):
         ms = ms[0]
 
-    return _make_result(float(ms), bytes_moved=bytes_moved, flops=flops)
+    return _make_result(float(ms), bytes_moved=bytes_moved, flops=flops,
+                        **(stats or {}))
 
 
 def _make_result(
@@ -122,6 +190,9 @@ def _make_result(
     *,
     bytes_moved: Optional[float] = None,
     flops: Optional[float] = None,
+    n_regs: Optional[int] = None,
+    n_spills: Optional[int] = None,
+    lds_bytes: Optional[int] = None,
 ) -> BenchResult:
     """Assemble a :class:`BenchResult` from a measured ``ms`` and the counts.
 
@@ -134,7 +205,8 @@ def _make_result(
         pct = pct_of_peak(gb_s)
     if flops is not None:
         tflop_s = tflop_s_from_ms(flops, ms)
-    return BenchResult(ms=ms, gb_s=gb_s, pct_peak=pct, tflop_s=tflop_s)
+    return BenchResult(ms=ms, gb_s=gb_s, pct_peak=pct, tflop_s=tflop_s,
+                       n_regs=n_regs, n_spills=n_spills, lds_bytes=lds_bytes)
 
 
 # --------------------------------------------------------------------------- #

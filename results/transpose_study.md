@@ -308,4 +308,152 @@ Worth re-tuning `flash_attention_fwd`'s defaults in the Phase 6 tuning pass.
    fewer VGPRs, not because it is a speedup.
 4. Keep `CHUNK` at 64 or below. `CHUNK=128` spills 129+ slots at `d_k=128` in
    every variant tested and is never the fastest.
-5. Load scalars such as `beta` before the large tile loads.
+5. Load scalars such as `beta` before the large tile loads, **but only in the
+   `prescale` + `tl.trans` form**. See section 10: with the hoisted scale of
+   recommendation 1, or with a transposed block pointer, ordering does nothing.
+
+## 9. Correction: `boundary_check` defeats the CSE claimed in sections 3 and 5
+
+Sections 3 and 5 report that the duplicate load implied by `ptr_T` "does not
+materialize" because the compiler CSEs the two loads of identical bytes. That
+result is real but it is **conditional on the loads being unpredicated**. Every
+benchmark kernel in `scripts/bench_transpose*.py` uses a bare `tl.load(k_bp)`
+with no `boundary_check`, because those benchmarks only use `N` that is an exact
+multiple of `CHUNK`. A production kernel handling ragged `N` needs
+`boundary_check` with `padding_option="zero"`, and that turns the CSE off.
+
+Measured on the real `compute_WU_kernel` shape, `BH=64`, `global_load_b128`:
+
+| config | ptrT + bcheck | ptrT no bcheck | trans + bcheck | trans no bcheck |
+|---|---|---|---|---|
+| N=2048 d_k=128 C=64 | 16 | 8 | 8 | 8 |
+| N=2048 d_k=64 C=64 | 8 | 4 | 4 | 4 |
+| N=4096 d_k=128 C=64 | 16 | 8 | 8 | 8 |
+| N=2048 d_k=128 C=32 | 8 | 4 | 4 | 4 |
+
+Trimming the check to only the axes that need it (dim 0 on the row-major tile,
+dim 1 on the transposed tile; the `d_k` axes are exactly the block extent) does
+**not** restore it. It is the presence of predication, not the number of checked
+axes. All four variants are bit-identical, including on ragged `N`.
+
+The practical consequence is small. Wall clock at `BH=64 N=2048 d_k=128 C=64`,
+reproduced across runs:
+
+| variant | ms | n_regs |
+|---|---|---|
+| ptrT + bcheck | 0.309 | 254 |
+| ptrT no bcheck | 0.275 | 254 |
+| trans + bcheck | 0.308 | 251 |
+| trans no bcheck | 0.286 | 250 |
+
+The doubled `global_load_b128` costs nothing measurable: `ptr_T` and `trans`
+land within 0.5 percent of each other once both are boundary-checked, because
+the second load hits L1/L2 rather than DRAM. Recommendation 3 in section 8 is
+unchanged, `ptr_T` is still fine and still allocates no worse.
+
+What the table does show is that **predication itself** costs about 11 percent
+at `d_k=128`, independent of the transpose strategy. If that matters later, the
+standard fix is a `constexpr` flag for the `N % CHUNK == 0` case selecting an
+unpredicated path, with the boundary-checked path kept for the tail. That is a
+tuning-pass item, not a correctness one.
+
+### 9.1 Effect decomposition, confounds controlled
+
+Section 3 and section 9's first table both measure with a single store mode, so
+a store-dominated kernel could be hiding load differences. Re-measured with the
+store varied (`masked` raw-pointer store as in the kernel, `dense` block-pointer
+store, `reduce` sum-to-scalar so the kernel is load and dot bound), 5 interleaved
+rounds at `warmup=100, rep=500`, median of medians. All variants bit-identical.
+
+| shape / store | extra load (bc: ptrT/trans) | predication (trans: bc/nobc) | ptrT vs trans (nobc) |
+|---|---|---|---|
+| N=2048 d_k=128 C=64 masked | 0.995 | 1.070 | 0.951 |
+| N=2048 d_k=64 C=64 masked | 0.980 | 1.070 | 0.980 |
+| N=4096 d_k=128 C=64 masked | 0.999 | 1.061 | 0.949 |
+| N=2048 d_k=128 C=64 dense | 0.991 | 1.161 | 0.940 |
+| N=2048 d_k=64 C=64 dense | 1.005 | 1.050 | 0.974 |
+| N=4096 d_k=128 C=64 dense | 0.998 | 1.122 | 0.957 |
+| N=2048 d_k=128 C=64 reduce | 0.977 | 1.068 | 0.944 |
+| N=2048 d_k=64 C=64 reduce | 0.983 | 1.029 | 0.979 |
+| N=4096 d_k=128 C=64 reduce | 0.978 | 1.054 | 0.951 |
+
+1. **The duplicated load is free**, ratio 0.977 to 1.005, and the conclusion
+   holds in `reduce` mode where the store cannot mask it. `ptr_T` with 16
+   `global_load_b128` is if anything marginally *faster* than `trans` with 8,
+   because `tl.trans` costs two extra `s_barrier` and more LDS shuffling. The
+   second load reads addresses already resident in L0/L1, so DRAM traffic is
+   unchanged; only issue slots and L0 bandwidth double.
+2. **Predication costs 3 to 16 percent**, load count held constant.
+3. **`ptr_T` beats `trans` by 2 to 6 percent** when neither is predicated,
+   matching section 3.
+
+Mechanism, verified independently of the AMDGCN mnemonic regex: `tt.load` count
+in both TTIR and TTGIR is 3 for `ptr_T` and 2 for `trans` regardless of
+predication. Triton never CSEs the two loads. The elimination happens in the
+LLVM backend, and predication is what blocks it there.
+
+Incidental: with the strictly-lower-triangular masked store, the compiler drops
+`v_wmma_f32_16x16x16_f16` from 32 to 24 per wave. The `tril` mask is not only
+correctness, it removes about 25 percent of the WMMA work.
+
+## 10. Correction: recommendation 5 is conditional on operand liveness
+
+Section 4's probe A is correct and still reproduces exactly (`beta` after `k`:
+256 regs / 34 spills; `beta` before `k`: 175 regs / 0 spills at
+`N=2048 d_k=128 C=64`). But it was measured on one specific formulation, and the
+recommendation does not generalize. Full 2x2x2 matrix over scale form, transpose
+source, and `beta` position, everything else fixed:
+
+| scale | transpose | beta | n_regs | n_spills | ms | ratio last/first |
+|---|---|---|---|---|---|---|
+| prescale | trans | last | 256 | 42 | 0.1926 | |
+| | | first | 238 | 0 | 0.1746 | 1.104 |
+| prescale | ptrT | last | 211 | 0 | 0.1749 | |
+| | | first | 197 | 0 | 0.1796 | 0.974 |
+| postscale | trans | last | 202 | 0 | 0.1880 | |
+| | | first | 203 | 0 | 0.1885 | 0.997 |
+| postscale | ptrT | last | 201 | 0 | 0.1729 | |
+| | | first | 201 | 0 | 0.1732 | 0.998 |
+
+Ordering matters in exactly one of the four cells.
+
+### 10.1 Mechanism: layout conversions, not live-range length
+
+It is tempting to explain this by how long `k` stays live, but that is wrong:
+`k` is live right up to the `tl.dot` in every cell, including the cheapest one.
+The distinguishing quantity is how many *register layouts* `k` must exist in at
+the same time.
+
+Triton gives every tensor value a layout, meaning the mapping from tensor
+elements to lanes. A `tl.dot` operand must be in the dot-operand layout the WMMA
+instruction expects; an elementwise op such as `k * beta` works in the blocked
+layout the load produced. When one value is needed in two layouts, Triton
+inserts a `convert_layout`, which redistributes the tile across lanes through
+LDS and materializes a second copy. Counting `convert_layout` in the TTGIR:
+
+| cell | convert_layout | n_regs beta first | n_regs beta last | n_spills beta last |
+|---|---|---|---|---|
+| postscale + ptrT | 0 | 201 | 201 | 0 |
+| postscale + trans | 1 | 203 | 202 | 0 |
+| prescale + ptrT | 1 | 197 | 211 | 0 |
+| prescale + trans | 2 | 238 | 256 | 42 |
+
+The count is exactly additive, and each design choice contributes one:
+
+- `trans` makes `k` serve as dot operand A *and*, transposed, as operand B.
+- `prescale` makes `k` feed an elementwise multiply *and* the product feed a dot
+  operand.
+- `ptrT` avoids the first because operand B arrives from its own load.
+- `postscale` avoids the second because the scale lands on the fp32 accumulator
+  after the dot, so `k` only ever feeds a dot operand.
+
+Neither factor is expensive alone: one conversion costs 197 to 203 registers,
+which is no worse than the zero-conversion baseline of 201. Only the conjunction
+reaches 238, and only there is the headroom thin enough for `beta`'s position to
+push it over into 42 spills. So these are not two independent safeguards; you
+would need **both** `prescale` and `trans` to get into trouble.
+
+`postscale` + `ptrT` is the fastest cell, the only one needing no layout
+conversion at all, and the one where ordering is irrelevant. That is what
+`delta_net_WU.py` already does, so recommendation 5 is not actionable for it.
+Keep it as a debugging move for when `n_spills` is nonzero.

@@ -91,6 +91,66 @@ def test_benchresult_str_is_readable():
 
 
 # --------------------------------------------------------------------------- #
+# Occupancy fields: extracted from the compiler, not measured. These run on CPU
+# against a stand-in for a Triton CompiledKernel.
+# --------------------------------------------------------------------------- #
+class _FakeMetadata:
+    shared = 16384
+
+
+class _FakeCompiled:
+    n_regs = 201
+    n_spills = 0
+    metadata = _FakeMetadata()
+
+
+def test_kernel_stats_extracts_all_three():
+    stats = harness.kernel_stats(_FakeCompiled())
+    assert stats == {"n_regs": 201, "n_spills": 0, "lds_bytes": 16384}
+
+
+def test_kernel_stats_returns_none_for_non_kernels():
+    # A torch op or an autotuner has no single kernel to report on; the harness
+    # must degrade to "no data" rather than raising.
+    assert harness.kernel_stats(None) is None
+    assert harness.kernel_stats(object()) is None
+    assert harness.kernel_stats("not a kernel") is None
+
+
+def test_kernel_stats_tolerates_missing_metadata():
+    class NoMetadata:
+        n_regs = 128
+        n_spills = 4
+
+    assert harness.kernel_stats(NoMetadata()) == {
+        "n_regs": 128, "n_spills": 4, "lds_bytes": None
+    }
+
+
+def test_make_result_carries_occupancy_fields():
+    r = harness._make_result(1.0, **harness.kernel_stats(_FakeCompiled()))
+    assert r.n_regs == 201 and r.n_spills == 0 and r.lds_bytes == 16384
+    assert r.gb_s is None and r.tflop_s is None
+
+
+def test_spilling_property():
+    assert harness._make_result(1.0, n_spills=42).spilling is True
+    assert harness._make_result(1.0, n_spills=0).spilling is False
+    # Unknown is not the same as zero, but it must not read as spilling.
+    assert harness._make_result(1.0).spilling is False
+
+
+def test_benchresult_str_includes_occupancy_only_when_known():
+    plain = str(harness._make_result(0.5, bytes_moved=1e9))
+    assert "regs" not in plain and "spills" not in plain
+
+    full = str(harness._make_result(0.5, bytes_moved=1e9, n_regs=254,
+                                    n_spills=42, lds_bytes=16384))
+    assert "254 regs" in full and "42 spills" in full and "16384 B LDS" in full
+    assert "GB/s" in full
+
+
+# --------------------------------------------------------------------------- #
 # Plotting helper writes a file into a destination of our choosing.
 # --------------------------------------------------------------------------- #
 def test_plot_lines_writes_file(tmp_path):

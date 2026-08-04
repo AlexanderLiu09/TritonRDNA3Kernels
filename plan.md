@@ -281,6 +281,14 @@ is where the linear-attention kernel meets the real model.
    config-space gap allows (Section 0.3). Timeline discipline: do not optimize
    every kernel; the memory-bound Phase 1 kernels are already near the bandwidth
    ceiling and are not worth further tuning time.
+   - **Deferred: unpredicated fast path for aligned `N`.** `boundary_check` with
+     `padding_option="zero"` costs 3 to 16 percent on the DeltaNet chunk kernels,
+     independent of transpose strategy (`results/transpose_study.md` section
+     9.1). Add a `constexpr` flag selecting bare `tl.load` when
+     `N % CHUNK_SIZE == 0`, keeping the boundary-checked path for the ragged
+     tail. Correctness-neutral, so it is tuning work, not a Phase 4b blocker.
+     Same treatment likely applies to `flash_attention.py` and the Phase 4a
+     linear-attention kernels, which carry the same boundary checks.
 4. **FLA comparison (contingent on the Phase 3 scout).** Frame set by
    measurement, not decided in advance. Three distinct comparisons, only the
    second is a headline:
