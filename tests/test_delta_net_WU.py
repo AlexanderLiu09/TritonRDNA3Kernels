@@ -45,7 +45,7 @@ is ever handed to one of our kernels, or vice versa.
 import os
 import sys
 import torch
-from trkernels.kernels.delta_net_WU import compute_WU
+from trkernels.kernels.deltanet.delta_net_WU import compute_KKT
 from trkernels.utils.utils import (_frobenius_err, _frobenius_tol, shape_check)
 import pytest
 import argparse
@@ -53,8 +53,8 @@ import torch.nn.functional as F
 import triton
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from test_naive_delta_net import delta_net_reccurent_oracle
-import legacy_bhtc_delta_net_WU as legacy
+from legacy_bhtd_delta_net_oracles import delta_net_reccurent_oracle
+import legacy_bhtd_delta_net_WU as legacy
 
 
 def _to_bhtc(x: torch.Tensor) -> torch.Tensor:
@@ -259,7 +259,7 @@ def test_compute_WU_A_matrix(B, H, T, d_k, CHUNK_SIZE, dtype):
     k, v, beta = _make_WU_inputs(B, T, H, d_k, d_v, dtype)
 
     _, _, ref_A, _ = compute_WU_oracle(k, v, beta, CHUNK_SIZE)
-    kernel_A = compute_WU(k, v, beta, CHUNK_SIZE)
+    kernel_A = compute_KKT(k, beta, CHUNK_SIZE)
 
     T_pad = triton.cdiv(T, CHUNK_SIZE) * CHUNK_SIZE
     assert kernel_A.shape == (B, T_pad, H, CHUNK_SIZE), (

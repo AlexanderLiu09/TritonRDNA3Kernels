@@ -71,15 +71,7 @@ def compute_WU_kernel():
 
 def compute_KKT(k: torch.Tensor, beta: torch.Tensor,
                CHUNK_SIZE: int = 64):
-    assert k.is_contiguous(), "k must be a contiguous input"
-
-
-    B, N, H, d_k = k.shape
-    beta = beta.contiguous()
-
-
-    grid = lambda meta: (triton.cdiv(N, meta["CHUNK_SIZE"]), B*H)
-    compute_KKT_kernel[grid](k_)
+    raise NotImplementedError
     # B, H, N, d_k = k.shape
     # d_v = v.shape[-1]
 

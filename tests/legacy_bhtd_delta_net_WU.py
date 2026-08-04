@@ -26,7 +26,7 @@ import os
 import sys
 import torch
 from trkernels.bench.harness import benchmark
-from trkernels.kernels.delta_net_WU import compute_WU
+from trkernels.kernels.deltanet.delta_net_WU import compute_KKT
 from trkernels.utils.utils import (_frobenius_err, _frobenius_tol, shape_check)
 import pytest
 import argparse
@@ -35,7 +35,7 @@ import torch.nn.functional as F
 import triton
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from test_naive_delta_net import delta_net_reccurent_oracle
+from legacy_bhtd_delta_net_oracles import delta_net_reccurent_oracle
 
 def compute_WU_oracle(k: torch.Tensor, v: torch.Tensor, beta: torch.Tensor,
                       CHUNK_SIZE: int = 64):
@@ -189,7 +189,7 @@ def test_compute_WU_A_matrix(B, H, N, d_k, CHUNK_SIZE, dtype):
     k, v, beta = _make_WU_inputs(B, H, N, d_k, d_v, dtype)
 
     _, _, ref_A, _ = compute_WU_oracle(k, v, beta, CHUNK_SIZE)
-    kernel_A = compute_WU(k, v, beta, CHUNK_SIZE)
+    kernel_A = compute_KKT(k, beta, CHUNK_SIZE)
 
     NC = triton.cdiv(N, CHUNK_SIZE) * CHUNK_SIZE
     assert kernel_A.shape == (B, H, NC, CHUNK_SIZE), (
