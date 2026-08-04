@@ -1,0 +1,67 @@
+annotated-doc==0.0.5
+anyio==4.14.2
+asttokens==3.0.2
+certifi==2026.7.22
+click==8.4.2
+contourpy==1.3.3
+cycler==0.12.1
+einops==0.8.2
+executing==2.2.1
+filelock==3.32.2
+-e git+https://github.com/fla-org/flash-linear-attention.git@9c8e42e762fce087c27b673af4922795d9edb85e#egg=flash_linear_attention
+fonttools==4.63.0
+fsspec==2026.7.0
+h11==0.16.0
+hf-xet==1.6.0
+httpcore==1.0.9
+httpx==0.28.1
+huggingface_hub==1.26.0
+idna==3.18
+iniconfig==2.3.0
+ipython==9.16.1
+ipython_pygments_lexers==1.1.1
+jedi==0.20.0
+Jinja2==3.1.6
+kiwisolver==1.5.0
+markdown-it-py==4.2.0
+MarkupSafe==3.0.3
+matplotlib==3.11.1
+matplotlib-inline==0.2.2
+mdurl==0.1.2
+mpmath==1.3.0
+networkx==3.6.1
+numpy==2.5.1
+packaging==26.3
+parso==0.8.7
+pexpect==4.9.0
+pillow==12.3.0
+pluggy==1.6.0
+prompt_toolkit==3.0.53
+psutil==7.2.2
+ptyprocess==0.7.0
+pure_eval==0.2.3
+Pygments==2.20.0
+pyparsing==3.3.2
+pytest==9.1.1
+python-dateutil==2.9.0.post0
+PyYAML==6.0.3
+regex==2026.7.19
+rich==15.0.0
+safetensors==0.8.0
+setuptools==83.0.0
+shellingham==1.5.4
+six==1.17.0
+stack-data==0.6.3
+sympy==1.14.0
+tokenizers==0.22.2
+torch @ file:///home/alexander/wheels/torch-2.9.1%2Brocm7.2.1.lw.gitff65f5bc-cp312-cp312-linux_x86_64.whl#sha256=fb45ace0a27e9f0d0e3c4c6efd8932162743f8376f2aa4752a4d31ef5a1bd3d7
+torchvision @ file:///home/alexander/wheels/torchvision-0.24.0%2Brocm7.2.1.gitb919bd0c-cp312-cp312-linux_x86_64.whl#sha256=d5fca8cda173235a3b7434baeebe04c3ebffec3c6fc191e79aa8aa300633f2c9
+tqdm==4.70.0
+traitlets==5.16.1
+transformers==5.14.1
+triton @ file:///home/alexander/wheels/triton-3.5.1%2Brocm7.2.1.gita272dfa8-cp312-cp312-linux_x86_64.whl#sha256=07787af1d28c273852f897bfeaa7bca29f2fa4a13ca0f28f535832b240ce7016
+-e git+https://github.com/AlexanderLiu09/TritonRDNA3Kernels.git@e1a99d4582a3b5355777189e8dd1cc82e7c8127b#egg=triton_rdna3_kernels
+typer==0.27.1
+typing_extensions==4.16.0
+wcwidth==0.8.2
+wheel==0.47.0

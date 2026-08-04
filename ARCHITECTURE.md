@@ -84,24 +84,46 @@ TritonRDNA3Kernels/
 │   │   ├── SwiGLU.py            Phase 1: elementwise gated activation
 │   │   ├── matmul.py            Phase 2: tiled 16-bit GEMM -> WMMA
 │   │   ├── matmul_w4a16.py      Phase 2: int4-weight GEMM, in-kernel dequant
-│   │   └── flash_attention.py   Phase 3: online-softmax attention forward
+│   │   ├── flash_attention.py   Phase 3: online-softmax attention forward
+│   │   ├── naive_linear_attention.py  Phase 4a: one chunk per launch, host loop
+│   │   ├── linear_attention.py  Phase 4a: fused in-kernel chunk loop (STUB)
+│   │   └── deltanet/
+│   │       ├── delta_net_WU.py      Phase 4b: WY / UT transform (STUBS)
+│   │       └── delta_net_decode.py  Phase 1 of deltanet_plan.md (EMPTY)
 │   ├── bench/
-│   │   ├── harness.py           do_bench wrapper, GB/s + TFLOP/s, plotting
+│   │   ├── harness.py           do_bench wrapper, GB/s + TFLOP/s, spills, plotting
 │   │   └── __init__.py          re-exports the harness public API
 │   └── utils/
-│       └── utils.py             offset/mask helpers + interpreter debug aids
+│       ├── utils.py             offset/mask helpers + interpreter debug aids
+│       └── qwen35.py            target-model shape constants, checkable vs GGUF
 ├── tests/                    pytest correctness tests + bench CLIs (one per kernel)
-├── results/                  benchmark plots (.png) and running notes.txt
+│   ├── gdn_oracles.py           fp32 (gated) DeltaNet reference, (B,T,H,d)
+│   ├── test_fla_parity.py       pins FLA's exact semantics; the Phase 0 gate
+│   └── legacy_bhtd_*.py         pre-migration (B,H,T,d) oracles, kept for cross-check
+├── scripts/                  standalone investigations, not part of the test suite
+│   ├── bench_transpose*.py      tl.trans vs transposed block pointer study (6 files)
+│   ├── bench_gdn_baseline.py    FLA GDN decode/prefill baseline + dispatch floor
+│   └── bench_fla_gdn_sweep.py   sweeps FLA's hardcoded BV/num_warps/num_stages
+├── results/                  benchmark plots (.png), notes.txt, and study writeups
+│   ├── transpose_study.md       tl.trans vs transposed block pointer on gfx1101
+│   └── phase0_gdn_baseline.md   FLA GDN baseline, dispatch floor, num_warps finding
 ├── notebooks/                exploratory/puzzle notebooks (not part of the pipeline)
-├── plan.md                   THE canonical phase pipeline and thesis
+├── plan.md                   the phase pipeline and thesis (Phases 0-4a, 6)
+├── deltanet_plan.md          SUPERSEDES plan.md for Phases 4b and 5 (decode-first)
 ├── phase3_flashattention_plan.md   detailed concept+milestone plan for Phase 3
+├── phase_4a_chunkwise_linear_attention_plan.md  detailed Phase 4a plan
 ├── w4a16_characterization.md       Phase 2 benchmark writeup (gitignored)
 ├── CLAUDE.md / AGENTS.md     agent instructions (AGENTS.md is a copy of CLAUDE.md)
 ├── RESOURCES.md              ordered reading list (gitignored)
 ├── pyproject.toml            package + pytest config
 ├── requirements.txt          NON-GPU deps only (pytest/matplotlib/numpy)
+├── requirements-trkernels.txt  pinned freeze of the `trkernels` venv
 └── README.md                 one-line WIP notice
 ```
+
+Two files referenced elsewhere in this document and in `CLAUDE.md` do **not**
+exist and never have: `env_check.py` and `scripts/bench_all.py`. Treat every
+mention of them as a wish, not a description.
 
 ## Directory responsibilities
 
@@ -465,7 +487,10 @@ P0 vector_add ─▶ P1 rmsnorm/softmax/swiglu ─▶ P2 matmul ─▶ w4a16
    ─▶ P6 freeze harness, characterize, optimize, FLA comparison, writeup
 ```
 
-Status (per `plan.md` section 0a): **Phases 0-2 complete, Phase 3 in progress.**
+Status (per `plan.md` section 0a): **Phases 0-3 complete; Phase 4a partial
+(naive done, fused kernel stubbed); Phase 4b in progress with kernels stubbed.**
+For Phases 4b and 5, `deltanet_plan.md` supersedes `plan.md` and reorders the
+work decode-first.
 
 ---
 
@@ -544,8 +569,9 @@ GB/s reflects cold DRAM, not a warm L2.
 | **pytest** | Correctness test runner. | Normal PyPI (`requirements.txt`). |
 | **matplotlib** | Benchmark line plots (`Agg`, headless-safe). | Normal PyPI. |
 | **numpy** | Numeric support. | Normal PyPI. |
-| **flash-linear-attention (FLA)** *(future)* | Phase 4b-5 **recurrent** oracle for DeltaNet / Gated DeltaNet, and the eventual Phase 6 chunk-kernel comparison target. A "compile scout" (does FLA build on gfx1101 at all?) is a de-risking task. Lives in a separate `fla-test` venv. | Not yet integrated. |
-| **Qwen3.5 (4B) model** *(future)* | Phase 5 in-situ host: perplexity-unchanged validation + batch-1 decode. | Not yet integrated. |
+| **einops** | Required by FLA. Pure Python, no compiled extensions, cannot shadow the GPU stack. | Normal PyPI. |
+| **flash-linear-attention (FLA)** | Phase 4b-5 recurrent and chunkwise oracle, and the decode kernel to beat. Version 0.5.2, editable from the source checkout at `~/projects/flash-linear-attention`. **Integrated**: the compile scout is done and its ops run correctly on native gfx1101 (`tests/test_fla_parity.py`). | `pip install -e <checkout> --no-deps`, in the `trkernels` venv only. The `--no-deps` matters: FLA's `[cuda]`/`[rocm]`/`[cpu]` extras declare torch and triton, and must never be allowed to resolve. |
+| **Qwen3.5 (4B) model** *(future)* | Phase 5 in-situ host: perplexity-unchanged validation + batch-1 decode. | Not yet integrated. Only GGUF quantizations are cached locally; the bf16 4B safetensors checkpoint is still an ~8 GB download. |
 
 The split is deliberate and load-bearing: **the two GPU-stack packages must
 never be reinstalled from PyPI**; the CPU-side tooling (`requirements.txt`) is
@@ -566,15 +592,37 @@ pip install pytest matplotlib numpy   # CPU-side tooling only (requirements.txt)
 `pyproject.toml` uses `setuptools` with `packages.find` over `src/`, and declares
 **no runtime dependencies** on purpose.
 
+### Environments
+
+There are two working venvs, and they are not interchangeable:
+
+| Venv | Contents | Use it for |
+|---|---|---|
+| `~/sam-poc` | ROCm torch/triton + `trkernels`. No FLA. | The original environment. Left untouched. |
+| `~/venvs/trkernels` | Same ROCm wheels, built clean from `~/wheels/`, plus `einops` and editable FLA. | Everything DeltaNet: `tests/test_fla_parity.py` and both `scripts/bench_*gdn*` scripts need FLA. |
+
+`~/venvs/trkernels` was built from `~/wheels/` by explicit file path so pip never
+consults an index for torch, torchvision, or triton. `requirements-trkernels.txt`
+is its pinned freeze.
+
+One reason it was built fresh rather than cloned from `sam-poc`: `sam-poc` has
+both `triton 3.5.1+rocm7.2.1` and `triton-rocm 3.7.1` registered, and the two
+distributions claim the same `site-packages/triton/` directory. The 3.5.1 binary
+is the one on disk and `import triton` reports it correctly, so the environment
+works, but 44 files from the 3.7.1 install are orphaned in the tree. Reproducing
+that `pip freeze` would reproduce the collision.
+
 ## Validate the stack
 
 ```bash
 python env_check.py       # docs say this must print PASS before kernel work
 ```
 
-> **(inference)** `env_check.py` is referenced by `CLAUDE.md` but not present in
-> the tree; treat "run env_check" as the intended gate and creating it as an open
-> scaffolding task.
+> `env_check.py` is referenced by `CLAUDE.md` but has **never existed** in the
+> tree or in git history. Treat "run env_check" as the intended gate and writing
+> it as an open scaffolding task. In the meantime, `scripts/bench_gdn_baseline.py`
+> prints the device name, architecture string, WGP count, and peak bandwidth
+> anchor on startup, which covers most of what the gate was meant to confirm.
 
 ## Test
 

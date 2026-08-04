@@ -1,0 +1,62 @@
+"""Tests for the recurrent Gated DeltaNet decode kernel.
+
+Phase 1 of `deltanet_plan.md`, the kernel that owns the headline decode
+tokens-per-second number. The kernel itself
+(`src/trkernels/kernels/deltanet/delta_net_decode.py`) is not written yet, so
+this file currently holds only the reference it will be graded against.
+
+What the kernel has to match
+----------------------------
+The fp32 oracle is `gdn_oracles.delta_net_decode_oracle`, re-exported below
+under the name this file already used. It has been checked against FLA's
+`fused_recurrent_gated_delta_rule` at Qwen3.5 dimensions in
+`test_fla_parity.py`, including the two conventions that are easy to get
+backwards:
+
+1. The read is **post-write**: `o_t = q_t S_t`, not `q_t S_{t-1}`.
+2. `g` is a **log** decay, so the decay factor is `exp(g)` and `g = 0` means no
+   gating.
+
+Target shapes come from `trkernels.utils.qwen35`: `d_k = d_v = 128`, 16 key and
+query heads against 32 value heads, so `q` and `k` are `(B, 1, 16, 128)`, `v` is
+`(B, 1, 32, 128)`, `beta` and `g` are `(B, 1, 32)`, and the state is
+`(B, 32, 128, 128)` in fp32.
+
+What to measure it against
+--------------------------
+`scripts/bench_gdn_baseline.py` prints FLA's numbers on this card. Two of them
+matter before optimizing anything:
+
+1. Kernel dispatch costs about 14 microseconds on this WSL2 stack, which is more
+   than half the wall time of a batch-1 decode step. A kernel that does zero work
+   would still measure about 14 microseconds, so the achievable speedup at batch
+   1 is bounded near 1.9x no matter how good the kernel body is.
+2. With dispatch subtracted, FLA's kernel body runs at 53 to 59% of the 624 GB/s
+   anchor at batch 1. It is not, however, fully tuned: FLA hardcodes
+   `num_warps=1`, and `num_warps=4` is worth up to 1.27x from batch 4 upward
+   (`scripts/bench_fla_gdn_sweep.py`). `BV=8` and `num_stages=3` are already
+   right.
+
+So judge a new kernel on the dispatch-subtracted work column, judge end-to-end
+decode on launch count rather than per-launch efficiency, and beat the tuned
+FLA configuration rather than its default.
+"""
+
+import os
+import sys
+
+import torch
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from gdn_oracles import (  # noqa: E402,F401
+    delta_net_decode_oracle,
+    gated_delta_net_recurrent_oracle,
+    gdn_recurrent_prefill_oracle,
+)
+
+DTYPES = [torch.float16, torch.bfloat16]
+BATCHES = [1, 4]
+
+
+# Kernel tests go here once `delta_net_decode.py` has a kernel to call. The
+# oracle above is ready; nothing in this file is blocked on scaffolding.

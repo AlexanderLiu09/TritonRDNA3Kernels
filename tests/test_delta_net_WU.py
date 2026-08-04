@@ -1,19 +1,21 @@
 """WY-representation oracles and tests in FLA's (B, T, H, ...) layout.
 
 Migration of the former (B, H, T, ...) file, which is preserved verbatim as
-`legacy_bhtc_delta_net_WU.py`. Driven by phase4b_plan.md section 5.1 step 1
-(layout migration first, since every later step is checked against these
-oracles).
+`legacy_bhtd_delta_net_WU.py`. The layout migration came first because every
+later step is checked against these oracles.
 
-Notation follows phase4b_plan.md section 0. Two names collide there and are
-kept apart here:
+The math and notation follow `deltanet_plan.md` section 3, which carries the
+chunkwise derivation (A, T_wy, W, U, and the -W S_0 term) and the pre-write
+versus post-write note. Earlier revisions of this file cited a `phase4b_plan.md`
+that does not exist in the tree or in git history; those references have been
+repointed here. Two names collide in the source material and are kept apart:
 
 1. `T` is the sequence length. The paper's WY transform matrix (I + A)^-1 is
    `T_wy` in this file, never `T`.
 2. `A` is only ever the strictly-lower-triangular matrix, never its inverse.
    FLA reuses one Python name for both; we do not.
 
-Layout contract (phase4b_plan.md section 4.2):
+Layout contract (this file is the authority; it matches FLA's own layout):
 
 1. q, k, v, w, u:  (B, T, H, d).  Row stride within one head is H * d, not d.
 2. beta:           (B, T, H).
@@ -29,9 +31,8 @@ Two changes relative to the legacy file that are NOT layout, both deliberate:
    (`fla/ops/utils/solve_tril.py`: `b_A = -b_A`) before summing powers, so it
    returns (I + A)^-1. The legacy oracle instead stored A already negated and
    inverted (I - A). Same T_wy, opposite A. This file uses FLA's convention,
-   per phase4b_plan.md section 4.1, because the step 6 swap needs our buffers
-   to be interchangeable with FLA's. The A-construction kernel therefore drops
-   the leading minus it currently has.
+   because an eventual swap needs our buffers to be interchangeable with FLA's.
+   The A-construction kernel therefore drops the leading minus it currently has.
 2. `compute_WU_oracle` now returns `T_wy` built from (I + A), matching the
    `solve_tril` contract our own solve kernel has to satisfy in step 3.
 
@@ -308,7 +309,7 @@ def test_compute_WU_A_matrix(B, H, T, d_k, CHUNK_SIZE, dtype):
 def test_oracle_matches_legacy_layout(B, H, T, d_k, CHUNK_SIZE, dtype):
     """The migrated oracle equals the legacy (B, H, T, C) oracle on permuted inputs.
 
-    This is the gate phase4b_plan.md section 7.4 asks for. The legacy oracle is
+    This is the gate for the layout migration. The legacy oracle is
     known good, so it is the only independent witness that moving the head axis
     did not introduce a silent indexing bug, and it runs without any kernel.
 

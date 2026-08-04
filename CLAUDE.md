@@ -39,10 +39,25 @@ phase pipeline.
 - `tests/` at repo root (imports the installed package)
 - `results/` for benchmark plots
 
+## Environments
+- `~/sam-poc` — the original venv. ROCm torch/triton + `trkernels`. No FLA.
+- `~/venvs/trkernels` — same ROCm wheels, built clean from `~/wheels/`, plus
+  `einops` and editable FLA 0.5.2. **Use this one for all DeltaNet work**: the
+  parity tests and the GDN benchmarks import `fla`. Pinned in
+  `requirements-trkernels.txt`.
+- Never `pip install` anything into either venv that could pull torch or triton.
+  FLA in particular must be installed with `--no-deps`, because its
+  `[cuda]`/`[rocm]`/`[cpu]` extras declare both.
+
 ## How to run things
-- Validate stack: `python env_check.py`  (must print PASS before kernel work)
-- Tests: `pytest tests/test_<kernel>.py`
-- Benchmarks: `python scripts/bench_all.py`
+- Tests: `~/venvs/trkernels/bin/python -m pytest tests/test_<kernel>.py`
+- FLA parity gate: `pytest tests/test_fla_parity.py`
+- GDN baseline: `python scripts/bench_gdn_baseline.py`
+- GDN tuning sweep: `python scripts/bench_fla_gdn_sweep.py`
+- NOT WRITTEN YET, despite older references: `env_check.py` and
+  `scripts/bench_all.py`. Neither has ever existed in git history. Until they
+  do, `scripts/bench_gdn_baseline.py` prints the device, architecture string,
+  WGP count, and bandwidth anchor on startup, which covers the stack check.
 
 ## Benchmark conventions (review these carefully when you write the harness)
 - `triton.testing.do_bench` returns MILLISECONDS, not seconds.

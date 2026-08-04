@@ -65,11 +65,54 @@ accretion rather than by a leap.
 
 ## 0a. Current status
 
-1. Phase 0, Phase 1, and Phase 2 are complete.
-2. Phase 3 (FlashAttention forward) is in progress.
-3. The FLA compile scout (Section 3, Phase 3 note) and the Qwen3.5 `config.json`
-   read (Phase 5) are the two cheap, high-leverage tasks that de-risk the back
-   half and can be started now.
+**`deltanet_plan.md` supersedes this document for Phases 4b and 5.** It reorders
+that work decode-first: the recurrent decode kernel owns the headline tokens/sec
+number, and the chunkwise kernel becomes a parallel learning track rather than a
+prerequisite. Read it before starting anything in Phase 4b or Phase 5 below.
+
+1. Phases 0, 1, and 2 are complete.
+2. Phase 3 (FlashAttention forward) is complete: kernel, wrapper, docstrings,
+   decode support, and tests all landed. Note the Qwen3.5 softmax layers use
+   `head_dim = 256`, not 128, so that configuration still needs a spill check
+   before the Phase 5 module swap.
+3. Phase 4a is partially done. The host-looped `naive_linear_attention.py` is
+   implemented and tested; the fused in-kernel-loop `linear_attention.py` is
+   still a stub.
+4. Phase 4b is in progress with the kernels stubbed. Oracles, the (B, T, H, d)
+   layout migration, and a 240-parameter test suite exist;
+   `deltanet/delta_net_WU.py` has its kernel body commented out, so
+   `test_delta_net_WU.py::test_compute_WU_A_matrix` fails on every parametrization.
+5. **The FLA compile scout is done**, and it changes the Phase 4b/5 plan. Findings:
+   - FLA 0.5.2's ops run correctly on native gfx1101. Our fp32 oracles match
+     `fused_recurrent_gated_delta_rule` and `chunk_gated_delta_rule` at Qwen3.5
+     dimensions; see `tests/test_fla_parity.py`.
+   - There is no `fla/configs/` directory in this version, and `gfx11`, `RDNA`,
+     and `wave32` appear nowhere in the FLA source. Its only AMD signal is
+     `IS_AMD = (device_platform == 'hip')`, which does not separate CDNA from
+     RDNA3.
+   - The decode kernel is **not autotuned**. `fused_recurrent.py` hardcodes
+     `BV = min(8, next_pow2(V))`, `num_warps=1`, `num_stages=3`. Sweeping all
+     three on this card (`scripts/bench_fla_gdn_sweep.py`) gives a split verdict:
+     - `num_stages` does nothing measurable, 1.000x at every batch size. Section
+       4c of `deltanet_plan.md` predicted this was the RDNA3 leak. It is not.
+     - `BV = 8` is already optimal. Every larger value is slower, and 64 and 128
+       spill badly (428 and 555 slots).
+     - **`num_warps = 1` is a real leak, worth up to 1.27x.** Setting it to 4
+       drops registers from 86 to 42, roughly doubling occupancy, and lifts
+       achieved bandwidth from 49.6% to 62.9% of peak at batch 32 and from 58.6%
+       to 73.2% at batch 64. The win appears from batch 4 upward and is invisible
+       at batch 1, where dispatch dominates. This is the upstream PR: make
+       `num_warps` device-aware rather than adding a config directory.
+   - The real constraint at batch 1 is **kernel dispatch**, not the kernel. An
+     empty Triton launch costs about 14 microseconds on this WSL2 stack, which
+     is 57% of the wall time of a batch-1 GDN decode step. Subtracting it, FLA's
+     kernel body runs at 53 to 59% of the 624 GB/s anchor. Across 24 GDN layers
+     that is roughly 358 microseconds per token of pure dispatch, capping decode
+     near 2800 tokens/sec before any arithmetic. See Section 6a; this is the
+     WSL2 measurement hazard, now quantified.
+6. The Qwen3.5 `config.json` read (Phase 5) is done and independently confirmed
+   against the local GGUF. Constants live in `src/trkernels/utils/qwen35.py`,
+   which can re-derive and re-check them via `assert_matches_gguf`.
 
 ## 1. Hardware and environment (constraints that shape every kernel)
 

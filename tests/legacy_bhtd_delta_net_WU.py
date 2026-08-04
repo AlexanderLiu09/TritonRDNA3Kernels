@@ -4,9 +4,9 @@ Kept verbatim, not deleted, for two reasons:
 
 1. `test_delta_net_WU.py::test_oracle_matches_legacy_layout` imports
    `compute_WU_oracle` from here and checks the migrated (B, T, H, C) oracle
-   against it on permuted tensors. That is the cross-check phase4b_plan.md
-   section 7.4 asks for: the old oracle is known good, so it is the only
-   independent witness that the migration did not introduce an indexing bug.
+   against it on permuted tensors. That is the cross-check for the layout
+   migration: the old oracle is known good, so it is the only independent
+   witness that the migration did not introduce an indexing bug.
 2. Nothing else in the repo has been proven to not want it yet.
 
 Notes for whoever deletes this file:
