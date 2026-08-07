@@ -30,10 +30,12 @@ phase pipeline.
   plumbing, CI.
 
 ## Environment facts
-- Dual boot, currently native Ubuntu 24.04 (kernel 6.8), system ROCm 7.2.1.
-  The RX 7800 XT is device 0 via HIP_VISIBLE_DEVICES=0 in ~/.bashrc, which
-  masks the Raphael iGPU (gfx1036). Kernel dispatch floor is ~7 us per launch.
-- The other boot is WSL2 (ROCm 7.2.4 userspace); GPU visibility there needs
+- Dual boot, currently native Ubuntu 24.04 (kernel 6.8), system ROCm 7.2.4
+  (upgraded 2026-08-06 to match the WSL boot; benchmarks confirmed identical
+  to the interim 7.2.1 numbers). The RX 7800 XT is device 0 via
+  HIP_VISIBLE_DEVICES=0 in ~/.bashrc, which masks the Raphael iGPU (gfx1036).
+  Kernel dispatch floor is ~7 us per launch.
+- The other boot is WSL2 (also ROCm 7.2.4 userspace); GPU visibility there needs
   HSA_ENABLE_DXG_DETECTION=1 and dispatch costs ~14 us. Phase 0 was first
   measured there (results/phase0_gdn_baseline.md); the native re-run and
   comparison is results/phase0_native_rerun.md.
