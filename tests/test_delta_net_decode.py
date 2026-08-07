@@ -27,13 +27,15 @@ What to measure it against
 `scripts/bench_gdn_baseline.py` prints FLA's numbers on this card. Two of them
 matter before optimizing anything:
 
-1. Kernel dispatch costs about 14 microseconds on this WSL2 stack, which is more
-   than half the wall time of a batch-1 decode step. A kernel that does zero work
-   would still measure about 14 microseconds, so the achievable speedup at batch
-   1 is bounded near 1.9x no matter how good the kernel body is.
-2. With dispatch subtracted, FLA's kernel body runs at 53 to 59% of the 624 GB/s
+1. Kernel dispatch costs about 7 microseconds per launch on the native Ubuntu
+   boot (about 14 on WSL2), which is 35% of the wall time of a batch-1 decode
+   step. A kernel that does zero work would still measure the floor, so the
+   achievable speedup at batch 1 is bounded near 2.9x no matter how good the
+   kernel body is (`results/phase0_native_rerun.md`).
+2. With dispatch subtracted, FLA's kernel body runs near 50% of the 624 GB/s
    anchor at batch 1. It is not, however, fully tuned: FLA hardcodes
-   `num_warps=1`, and `num_warps=4` is worth up to 1.27x from batch 4 upward
+   `num_warps=1`, and `num_warps=4` is worth up to 1.25x at large batch,
+   visible from batch 2 up and confirmed on both boots
    (`scripts/bench_fla_gdn_sweep.py`). `BV=8` and `num_stages=3` are already
    right.
 

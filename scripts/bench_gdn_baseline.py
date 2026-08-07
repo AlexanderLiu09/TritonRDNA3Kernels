@@ -77,9 +77,10 @@ def measure_launch_overhead(grid=512, warmup=50, rep=200):
     This is the single most important number for interpreting a decode
     benchmark. A decode step moves about 4 MB and should take microseconds, so
     if dispatch costs a comparable number of microseconds then a large fraction
-    of the measured time is not the kernel at all. On WSL2 the driver shim sits
-    between the runtime and the GPU, and dispatch is far more expensive than on
-    native Linux, so this must be measured rather than assumed negligible.
+    of the measured time is not the kernel at all. The floor is set by the
+    driver path and so differs per boot: under WSL2 a driver shim sits between
+    the runtime and the GPU and makes dispatch far more expensive than on
+    native Linux. It must be measured on the current boot, not assumed.
 
     Args:
         grid: Workgroup count. Swept in the caller to show the floor is
@@ -453,9 +454,10 @@ def main():
         ms = measure_launch_overhead(grid=grid, warmup=args.warmup, rep=args.rep)
         print(f"  empty kernel, grid={grid:<6d} {ms * 1000:7.2f} us")
     print(f"  -> every decode number below carries roughly {overhead_ms * 1000:.1f} us of")
-    print("     dispatch cost that no kernel body can remove. On WSL2 the driver shim")
-    print("     makes this far larger than on native Linux. Judge a decode kernel on the")
-    print("     work column, and judge end-to-end decode on how few launches it needs.")
+    print("     dispatch cost that no kernel body can remove. The floor is set by the")
+    print("     driver path of the current boot (WSL2's shim is several times native")
+    print("     Linux). Judge a decode kernel on the work column, and judge end-to-end")
+    print("     decode on how few launches it needs.")
     print()
 
     print("=" * 100)

@@ -30,7 +30,13 @@ phase pipeline.
   plumbing, CI.
 
 ## Environment facts
-- ROCm 7.2.4, WSL2, Ubuntu 24.04. GPU visibility via HSA_ENABLE_DXG_DETECTION=1.
+- Dual boot, currently native Ubuntu 24.04 (kernel 6.8), system ROCm 7.2.1.
+  The RX 7800 XT is device 0 via HIP_VISIBLE_DEVICES=0 in ~/.bashrc, which
+  masks the Raphael iGPU (gfx1036). Kernel dispatch floor is ~7 us per launch.
+- The other boot is WSL2 (ROCm 7.2.4 userspace); GPU visibility there needs
+  HSA_ENABLE_DXG_DETECTION=1 and dispatch costs ~14 us. Phase 0 was first
+  measured there (results/phase0_gdn_baseline.md); the native re-run and
+  comparison is results/phase0_native_rerun.md.
 - Native gfx1101, no GFX override. RDNA3 means WMMA (not MFMA) and wave32.
 - Interpreter/puzzle work lives in a SEPARATE venv. Do not mix it with this one.
 
@@ -40,7 +46,8 @@ phase pipeline.
 - `results/` for benchmark plots
 
 ## Environments
-- `~/sam-poc` — the original venv. ROCm torch/triton + `trkernels`. No FLA.
+- `~/sam-poc` — the original venv (WSL boot only; it does not exist on the
+  native Ubuntu boot). ROCm torch/triton + `trkernels`. No FLA.
 - `~/venvs/trkernels` — same ROCm wheels, built clean from `~/wheels/`, plus
   `einops` and editable FLA 0.5.2. **Use this one for all DeltaNet work**: the
   parity tests and the GDN benchmarks import `fla`. Pinned in
