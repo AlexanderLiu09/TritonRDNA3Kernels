@@ -35,10 +35,12 @@ Reproduce:
 3. **Every FLA finding replicates on the matched stack.** `num_warps=4` is
    worth a median 1.26x at batch 32 and 64 (WSL2: 1.27x, 1.25x), reaching
    73.4% of peak at batch 64 (WSL2: 73.2%). `num_stages` is flat within
-   0.4%. `BV=8` remains optimal with the identical spill signature
-   (0/0/20/428/555 slots at BV 8 through 128). All 61 parity tests pass; the
-   upstream `num_warps` case is now confirmed on two driver stacks and two
-   ROCm point releases.
+   0.4%. `BV=8` is optimal at every batch size measured, 1 through 64
+   (section 6.3), and also wins the full BV x num_warps x num_stages cross
+   product at batches 32 and 64 (section 6.4); the 428/555-slot spill
+   signature at BV >= 64 turns out to be specific to `num_warps=1`. All 61
+   parity tests pass; the upstream `num_warps` case is now confirmed on two
+   driver stacks and two ROCm point releases.
 4. **The venv is healthy after the upgrade.** Full suite: 6685 passed, 120
    failed, exactly the known `test_delta_net_WU.py` set. The suite wall time
    (176 s vs 212 s on 7.2.1 vs 348 s on WSL2) is not a benchmark: the 7.2.1
@@ -251,9 +253,10 @@ Median ratio vs `num_stages=3`: batch 1 spans 0.997x-1.000x, batch 32 spans
 prediction of an RDNA3 `num_stages` leak remains unsupported for this
 kernel.
 
-### 6.3 `BV`: FLA's 8 is still right
+### 6.3 `BV`: FLA's 8 is right at every batch size
 
-Batch 32, `num_warps=1`, `num_stages=3`, medians.
+The WSL2 comparison exists only at batch 32 (`num_warps=1`, `num_stages=3`,
+medians):
 
 | BV | NV | GB/s WSL2 -> native | vs default WSL2 -> native | regs | spills |
 |---|---|---|---|---|---|
@@ -263,8 +266,65 @@ Batch 32, `num_warps=1`, `num_stages=3`, medians.
 | 64 | 2 | 181.4 -> 175.6 | 0.591x -> 0.559x | 256 | 428 |
 | 128 | 1 | 128.1 -> 122.1 | 0.417x -> 0.388x | 256 | 555 |
 
-Same ordering, same catastrophic spilling past BV=32, bit-identical register
-and spill counts.
+The full-batch picture, from a second three-round native set (median GB/s,
+ratio vs BV=8 in parentheses; `num_warps=1`, `num_stages=3`):
+
+| BV | regs | spills | B=1 | B=2 | B=4 | B=8 | B=16 | B=32 | B=64 |
+|---|---|---|---|---|---|---|---|---|---|
+| 8 | 86 | 0 | 201.7 | 236.1 | 262.9 | 245.4 | 245.5 | 313.8 | 358.9 |
+| 16 | 148 | 0 | 198.5 (0.98) | 225.0 (0.96) | 205.5 (0.78) | 195.7 (0.80) | 191.6 (0.78) | 247.1 (0.79) | 286.2 (0.80) |
+| 32 | 256 | 20 | 177.7 (0.88) | 195.1 (0.84) | 171.6 (0.66) | 183.5 (0.75) | 200.9 (0.82) | 273.2 (0.87) | 323.4 (0.90) |
+| 64 | 256 | 428 | 77.4 (0.38) | 109.9 (0.46) | 116.6 (0.45) | 125.8 (0.51) | 156.6 (0.64) | 187.3 (0.60) | 193.1 (0.54) |
+| 128 | 256 | 555 | 37.6 (0.19) | 62.9 (0.27) | 84.1 (0.32) | 103.4 (0.42) | 114.4 (0.47) | 129.9 (0.41) | 133.2 (0.37) |
+
+Four readings:
+
+1. `BV=8` is fastest at all seven batch sizes; there is no crossover hiding
+   at any batch. Registers and spills are identical at every batch, as they
+   must be (compile-time constants).
+2. The heavily spilled configs are *worst at batch 1*, not best: raising BV
+   lowers NV, and at batch 1 `BV=128` launches only `(1, 32)` = 32
+   workgroups on 30 WGPs, so the spill traffic has no parallelism left to
+   hide behind. Large-BV small-batch is doubly starved.
+3. The spilled rows are the noisiest cells across run sets (BV=64 at batch
+   32: 175.6 in the first native set vs 187.3 here); the ordering never
+   changes.
+4. Consistency of this second set with the first: its `num_warps`
+   best-vs-default medians are 1.034/1.101/1.099/1.206/1.255/1.280/1.279x
+   across batches 1-64, agreeing with section 6.1 within about 2%, and
+   `num_stages` stays flat at batch 32 (1.000-1.008x). At batch 1 the
+   `num_stages` medians wandered as low as 0.94x, which is dispatch noise on
+   a 512-workgroup launch and one more reason to read only the large-batch
+   rows of any sweep.
+
+### 6.4 Cross product: `BV=8, num_warps=4` wins outright; the spill story is warp-dependent
+
+The 1-D sweeps hold the other knobs at FLA's defaults, so they never test
+BV against `num_warps=4`. The `--grid` mode (5 BV x 3 warps x 4 stages = 60
+configs) was run at batches 32 and 64, three rounds; the table shows
+configurations that made every round's top 15, by median GB/s.
+
+| batch | config | GB/s | % peak | regs | spills | LDS |
+|---|---|---|---|---|---|---|
+| 32 | BV=8 w=4 s=3 | 398.9 | 63.9% | 42 | 0 | 256 |
+| 32 | BV=8 w=4 s=4/2/1 | 388.5-395.4 | 62-63% | 42 | 0 | 256 |
+| 32 | BV=8 w=2 (all s) | 336.8-342.9 | 54-55% | 56 | 0 | 256 |
+| 64 | BV=8 w=4 (all s) | 457.6-459.0 | 73.3-73.6% | 42 | 0 | 256 |
+| 64 | BV=64 w=4 (all s) | 397.9-399.9 | 64% | 139 | 0 | 1024 |
+
+1. The overall winner is exactly FLA's default with `num_warps=4` and
+   nothing else changed: `BV=8`, any `num_stages` (the four stages variants
+   sit within 1.3% at both batches). The upstream recommendation stays a
+   one-knob change.
+2. The BV >= 64 spill catastrophe of section 6.3 is a `num_warps=1`
+   artifact. At `num_warps=4` the same BV=64 tile compiles to 139 registers,
+   zero spills, and 1 KB of LDS: splitting the tile across four waves
+   shrinks the per-lane accumulator below the spill threshold, at the cost
+   of LDS staging. It still loses 13-15% to `BV=8 w=4`, but from occupancy,
+   not spilling.
+3. Practical rule extended from the WSL study: `n_spills` is a function of
+   the launch constants jointly, not of BV alone, so a spill check must be
+   re-done whenever `num_warps` changes.
 
 ---
 
@@ -272,10 +332,24 @@ and spill counts.
 
 Updates to the WSL doc's section 11, now on matched stacks:
 
-1. **Batch-1 decode is no longer majority-dispatch, and the rewrite bound
-   moved up.** Dispatch is 35% of a 21.4 us step; a perfect kernel body
-   would still pay the 7.4 us floor, so the achievable batch-1 speedup is
-   bounded near 2.9x, up from 1.9x on WSL2.
+1. **Batch-1 decode is no longer majority-dispatch, but the body-only
+   headroom is 1.0 to 1.3x, not the 2.9x a dispatch-only bound suggests.**
+   Dividing the 21.4 us wall by the 7.4 us floor gives 2.9x only if the
+   kernel body could take zero time. It cannot: the step must move about
+   4.22 MB (2 x 2.10 MB state read and write, plus ~20 KB activations;
+   cross-check: 197.4 GB/s x 21.4 us = 4.22 MB). At the 458 GB/s this
+   kernel demonstrated, that is 9.2 us of unavoidable memory time, so the
+   wall floor is 7.4 + 9.2 = 16.6 us against 21.4 measured: at most 1.29x.
+   Even that is optimistic, because 458 GB/s was demonstrated at 32768
+   workgroups while batch 1 launches 512, where measured work-basis
+   bandwidth is 304 GB/s, and 4.22 MB / 304 GB/s = 13.9 us is exactly the
+   measured work time: the body already sits at its byte floor for the
+   bandwidth it achieves. Batch-1 wins therefore come from deleting
+   launches (fusing the conv, HIP graphs) and deleting bytes (for example a
+   lower-precision state, a numerics tradeoff), not from body tuning, and
+   kernel body quality is graded at batch 8 and up. The WSL2 doc's "near
+   1.9x" carried the same overstatement; its byte-floor bound was nearer
+   1.1x.
 2. **The honest comparison bar is unchanged**: FLA at `num_warps=4`, 396
    GB/s at batch 32 and 458 GB/s (73.4% of peak) at batch 64.
 3. **Launch count remains the end-to-end lever, at half the previous

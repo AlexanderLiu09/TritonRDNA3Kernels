@@ -29,9 +29,13 @@ matter before optimizing anything:
 
 1. Kernel dispatch costs about 7 microseconds per launch on the native Ubuntu
    boot (about 14 on WSL2), which is 35% of the wall time of a batch-1 decode
-   step. A kernel that does zero work would still measure the floor, so the
-   achievable speedup at batch 1 is bounded near 2.9x no matter how good the
-   kernel body is (`results/phase0_native_rerun.md`).
+   step. The body-only headroom is smaller still: the step must move about
+   4.22 MB (state read plus write), worth 9.2 us even at the best bandwidth
+   this kernel has demonstrated, so the wall floor is about 16.6 us against
+   21.4 measured. A batch-1 rewrite is bounded near 1.3x, and the measured
+   body already sits at its byte floor for the bandwidth it achieves. Batch-1
+   wins come from fewer launches and fewer bytes; judge body quality at batch
+   8 and up (`results/phase0_native_rerun.md` section 7).
 2. With dispatch subtracted, FLA's kernel body runs near 50% of the 624 GB/s
    anchor at batch 1. It is not, however, fully tuned: FLA hardcodes
    `num_warps=1`, and `num_warps=4` is worth up to 1.25x at large batch,
