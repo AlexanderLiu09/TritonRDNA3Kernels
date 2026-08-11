@@ -67,6 +67,7 @@ phase pipeline.
   `scripts/bench_all.py`. Neither has ever existed in git history. Until they
   do, `scripts/bench_gdn_baseline.py` prints the device, architecture string,
   WGP count, and bandwidth anchor on startup, which covers the stack check.
+- On any stack change, clear ~/.triton/cache/**/*.autotune.json and re-elect with TRITON_PRINT_AUTOTUNING=1, recording the winners.
 
 ## Benchmark conventions (review these carefully when you write the harness)
 - `triton.testing.do_bench` returns MILLISECONDS, not seconds.

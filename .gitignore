@@ -16,3 +16,5 @@ notebooks/scratch.ipynb
 w4a16_characterization.md
 # notebooks/Triton-Puzzles.ipynb
 migration.sh
+results/rocprof_smoke/
+.rocprofv3/
