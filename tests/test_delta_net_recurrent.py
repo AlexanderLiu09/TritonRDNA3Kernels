@@ -26,7 +26,7 @@ Contract mapping between the wrapper and the oracles:
 2. The gate is inferred from ``g``: passing ``g`` gives the gated recurrence,
    ``g=None`` is plain DeltaNet.
 3. `scale=None` defaults to `d_k ** -0.5` on both sides.
-4. `inital_state` is never mutated, and the returned state is fp32.
+4. `initial_state` is never mutated, and the returned state is fp32.
 
 Target shapes come from `trkernels.utils.qwen35`: `d_k = d_v = 128`, 16 key and
 query heads against 32 value heads, so `q` and `k` are `(B, T, 16, 128)`, `v` is
@@ -194,7 +194,7 @@ def test_qwen35_decode_step_matches_oracle(batch, dtype):
 
     o_kernel, s_kernel = delta_net_recurrent(
         x["q"], x["k"], x["v"], x["beta"], g=x["g"],
-        inital_state=x["initial_state"], NORMALIZE_QK=True)
+        initial_state=x["initial_state"], NORMALIZE_QK=True)
     o_ref, s_ref = delta_net_decode_oracle(
         x["q"], x["k"], x["v"], x["beta"], g=x["g"],
         initial_state=x["initial_state"], use_qk_l2norm=True)
@@ -220,7 +220,7 @@ def test_recurrent_gated_matches_oracle(B, H, HV, T, d_k, dtype):
 
     o_kernel, s_kernel = delta_net_recurrent(
         x["q"], x["k"], x["v"], x["beta"], g=x["g"],
-        inital_state=x["initial_state"], NORMALIZE_QK=True)
+        initial_state=x["initial_state"], NORMALIZE_QK=True)
     o_ref, s_ref = gated_delta_net_recurrent_oracle(
         x["q"], x["k"], x["v"], x["beta"], g=x["g"],
         initial_state=x["initial_state"], use_qk_l2norm=True)
@@ -243,7 +243,7 @@ def test_recurrent_ungated_matches_oracle(T, dtype):
 
     o_kernel, s_kernel = delta_net_recurrent(
         x["q"], x["k"], x["v"], x["beta"], g=None,
-        inital_state=x["initial_state"], NORMALIZE_QK=True)
+        initial_state=x["initial_state"], NORMALIZE_QK=True)
     o_ref, s_ref = gated_delta_net_recurrent_oracle(
         x["q"], x["k"], x["v"], x["beta"], g=None,
         initial_state=x["initial_state"], use_qk_l2norm=True)
@@ -255,7 +255,7 @@ def test_recurrent_ungated_matches_oracle(T, dtype):
 @requires_gpu
 @pytest.mark.parametrize("dtype", DTYPES)
 def test_zero_initial_state(dtype):
-    """``inital_state=None`` starts from zeros, matching the oracle's default.
+    """``initial_state=None`` starts from zeros, matching the oracle's default.
 
     This is the state of affairs on the first prefill call of a generation;
     every later call passes the running state.
@@ -264,7 +264,7 @@ def test_zero_initial_state(dtype):
 
     o_kernel, s_kernel = delta_net_recurrent(
         x["q"], x["k"], x["v"], x["beta"], g=x["g"],
-        inital_state=None, NORMALIZE_QK=True)
+        initial_state=None, NORMALIZE_QK=True)
     o_ref, s_ref = gated_delta_net_recurrent_oracle(
         x["q"], x["k"], x["v"], x["beta"], g=x["g"],
         initial_state=None, use_qk_l2norm=True)
@@ -290,13 +290,13 @@ def test_initial_state_not_mutated():
 
     _, s_kernel = delta_net_recurrent(
         x["q"], x["k"], x["v"], x["beta"], g=x["g"],
-        inital_state=h0, NORMALIZE_QK=True)
+        initial_state=h0, NORMALIZE_QK=True)
 
     assert torch.equal(h0, h0_before), (
-        "inital_state was mutated in place; the contract says the final state "
+        "initial_state was mutated in place; the contract says the final state "
         "is returned in a separate tensor")
     assert s_kernel.data_ptr() != h0.data_ptr(), (
-        "the returned state aliases inital_state; it must be a separate tensor")
+        "the returned state aliases initial_state; it must be a separate tensor")
 
 
 @requires_gpu
@@ -304,7 +304,7 @@ def test_state_carry_composes():
     """One T=128 call equals two chained T=64 calls feeding the state through.
 
     This is the decode-loop usage pattern: the state returned by one call is
-    the ``inital_state`` of the next. The fp32 state round-trips through
+    the ``initial_state`` of the next. The fp32 state round-trips through
     memory exactly, and each token's arithmetic is identical in both paths, so
     the tolerance is far tighter than the oracle comparisons.
     """
@@ -313,7 +313,7 @@ def test_state_carry_composes():
 
     o_full, s_full = delta_net_recurrent(
         x["q"], x["k"], x["v"], x["beta"], g=x["g"],
-        inital_state=x["initial_state"], NORMALIZE_QK=True)
+        initial_state=x["initial_state"], NORMALIZE_QK=True)
 
     halves = []
     state = x["initial_state"]
@@ -322,7 +322,7 @@ def test_state_carry_composes():
             x["q"][:, lo:hi].contiguous(), x["k"][:, lo:hi].contiguous(),
             x["v"][:, lo:hi].contiguous(), x["beta"][:, lo:hi].contiguous(),
             g=x["g"][:, lo:hi].contiguous(),
-            inital_state=state, NORMALIZE_QK=True)
+            initial_state=state, NORMALIZE_QK=True)
         halves.append(o_half)
     o_chained = torch.cat(halves, dim=1)
 
@@ -353,7 +353,7 @@ def test_no_qk_norm_matches_oracle(dtype):
 
     o_kernel, s_kernel = delta_net_recurrent(
         q, k, x["v"], x["beta"], g=x["g"],
-        inital_state=x["initial_state"], NORMALIZE_QK=False)
+        initial_state=x["initial_state"], NORMALIZE_QK=False)
     o_ref, s_ref = gated_delta_net_recurrent_oracle(
         q, k, x["v"], x["beta"], g=x["g"],
         initial_state=x["initial_state"], use_qk_l2norm=False)
@@ -371,15 +371,40 @@ def test_default_scale_is_inverse_sqrt_dk():
 
     o_default, _ = delta_net_recurrent(
         x["q"], x["k"], x["v"], x["beta"], g=x["g"],
-        inital_state=x["initial_state"], scale=None,
+        initial_state=x["initial_state"], scale=None,
         NORMALIZE_QK=True)
     o_explicit, _ = delta_net_recurrent(
         x["q"], x["k"], x["v"], x["beta"], g=x["g"],
-        inital_state=x["initial_state"], scale=d_k ** -0.5,
+        initial_state=x["initial_state"], scale=d_k ** -0.5,
         NORMALIZE_QK=True)
 
     assert torch.allclose(o_default.float(), o_explicit.float(), atol=1e-5), (
         "scale=None does not default to d_k ** -0.5")
+
+
+@requires_gpu
+@pytest.mark.parametrize("d_k, d_v", [(64, 128), (128, 64)])
+def test_rectangular_head_dims(d_k, d_v):
+    """``d_k != d_v`` exercises the state's two axes asymmetrically.
+
+    Qwen3.5 is square at 128/128 and so is every case in the main sweep, but a
+    square state cannot distinguish a row stride of ``d_k`` from one of
+    ``d_v``, so a transposed stride or a swapped axis on the ``(d_k, d_v)``
+    state block passes every square test and corrupts every rectangular one.
+    Both orientations are checked so the failure names the confused axis.
+    """
+    dtype = torch.bfloat16
+    x = _make_inputs(2, 64, 2, 4, d_k, d_v, dtype)
+
+    o_kernel, s_kernel = delta_net_recurrent(
+        x["q"], x["k"], x["v"], x["beta"], g=x["g"],
+        initial_state=x["initial_state"], NORMALIZE_QK=True)
+    o_ref, s_ref = gated_delta_net_recurrent_oracle(
+        x["q"], x["k"], x["v"], x["beta"], g=x["g"],
+        initial_state=x["initial_state"], use_qk_l2norm=True)
+
+    _assert_matches(o_kernel, s_kernel, o_ref, s_ref, dtype,
+                    f"rectangular d_k={d_k} d_v={d_v}")
 
 
 @requires_gpu
@@ -398,7 +423,7 @@ def test_block_col_sweep(BLOCK_COL):
 
     o_kernel, s_kernel = delta_net_recurrent(
         x["q"], x["k"], x["v"], x["beta"], g=x["g"],
-        inital_state=x["initial_state"], BLOCK_COL=BLOCK_COL,
+        initial_state=x["initial_state"], BLOCK_COL=BLOCK_COL,
         NORMALIZE_QK=True)
     o_ref, s_ref = gated_delta_net_recurrent_oracle(
         x["q"], x["k"], x["v"], x["beta"], g=x["g"],
