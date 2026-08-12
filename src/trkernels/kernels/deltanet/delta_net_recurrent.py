@@ -4,8 +4,8 @@ import torch
 
 @triton.jit(do_not_specialize=['seqlen'])
 def _delta_net_recurrent_kernel(q_ptr, k_ptr, v_ptr, 
-                            beta_ptr, g_ptr, 
-                            o_ptr, S_ptr, seqlen, scale,
+                            beta_ptr, g_ptr, S_in_ptr,
+                            o_ptr, S_out_ptr, seqlen, scale,
                             H_QK: tl.constexpr, H_V: tl.constexpr,
                             d_k: tl.constexpr, d_v: tl.constexpr,
                             BLOCK_COL: tl.constexpr,
@@ -69,19 +69,26 @@ def _delta_net_recurrent_kernel(q_ptr, k_ptr, v_ptr,
                                  block_shape=(BLOCK_COL,),
                                  order=(0,))
 
-    S_block_ptr = tl.make_block_ptr(S_ptr + pid_bh * d_k * d_v, 
+    S_in_block_ptr = tl.make_block_ptr(S_in_ptr + pid_bh * d_k * d_v, 
                                     shape=(d_k, d_v),
                                     strides=(d_v, 1),
                                     offsets=(0, col_start),
                                     block_shape=(d_k, BLOCK_COL),
                                     order=(1, 0))
-
+    
+    S_out_block_ptr = tl.make_block_ptr(S_out_ptr + pid_bh * d_k * d_v, 
+                                        shape=(d_k, d_v),
+                                        strides=(d_v, 1),
+                                        offsets=(0, col_start),
+                                        block_shape=(d_k, BLOCK_COL),
+                                        order=(1, 0))
+    
     beta_t_ptr = beta_ptr + batch_idx * stride_BGb + V_head_idx
 
     if USE_GATE:
         g_t_ptr = g_ptr + batch_idx * stride_BGb + V_head_idx
 
-    S_block = tl.load(S_block_ptr).to(tl.float32)
+    S_block = tl.load(S_in_block_ptr).to(tl.float32)
     eps = 1e-6
     for _ in range(seqlen):
         #NOTE no predication since block sizes should evenly divide dimensions
@@ -118,39 +125,40 @@ def _delta_net_recurrent_kernel(q_ptr, k_ptr, v_ptr,
         O_1d_ptr = tl.advance(O_1d_ptr, (stride_VOt,))
         beta_t_ptr += stride_BGt
 
-    tl.store(S_block_ptr, S_block.to(S_block_ptr.dtype.element_ty))
+    tl.store(S_out_block_ptr, S_block.to(S_out_block_ptr.dtype.element_ty))
 
 def delta_net_recurrent(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, 
                         beta: torch.Tensor, g: torch.Tensor = None, initial_state: torch.Tensor = None,
                         scale: float = None, BLOCK_COL: int = 8, NORMALIZE_QK: bool = True,
-                        num_warps: int = 4):
-    for name, x in [("q", q), ("k", k), ("v", v), ("S", initial_state), ("beta", beta), ("g", g)]:
-        if x is not None:
-            assert x.is_contiguous(), f"{name} must be contiguous"
-            assert x.numel() < 2**31, f"{name} must have < 2**31 elements due to int32 pointers"
+                        num_warps: int = 8):
     B, seqlen, H_QK, d_k = q.shape
     H_V, d_v = v.shape[-2], v.shape[-1]
     assert d_v % BLOCK_COL == 0, "BLOCK_COL must evenly divide d_v"
+    assert BLOCK_COL == triton.next_power_of_2(BLOCK_COL), "BLOCK_COL must be a power of 2"
     assert d_k == triton.next_power_of_2(d_k), "d_k must be a power of 2"
+
+    if initial_state is None:
+        S_in = torch.zeros((B, H_V, d_k, d_v), device=v.device, dtype=torch.float32)
+        S_out = S_in
+    else:
+        S_in = initial_state
+        S_out = torch.empty((B, H_V, d_k, d_v), device=v.device, dtype=torch.float32)
     
+    for name, x in [("q", q), ("k", k), ("v", v), ("S", S_in), ("beta", beta), ("g", g)]:
+            if x is not None:
+                assert x.is_contiguous(), f"{name} must be contiguous"
+                assert x.numel() < 2**31, f"{name} must have < 2**31 elements due to int32 pointers"
 
     USE_GATE = g is not None
     if scale is None:
         scale = d_k ** (-1/2)
 
-    if initial_state is None:
-        S = torch.zeros((B, H_V, d_k, d_v), device=v.device, dtype=torch.float32)
-    else:
-        S = torch.empty((B, H_V, d_k, d_v), device=v.device, dtype=torch.float32)
-        S.copy_(initial_state)
-
     o = torch.empty_like(v)
     grid = lambda meta: (triton.cdiv(d_v, meta["BLOCK_COL"]), B*H_V)
     _delta_net_recurrent_kernel[grid](q, k, v, 
-                                  beta, g, o, 
-                                  S, seqlen, scale,
+                                  beta, g, S_in, o, S_out, seqlen, scale,
                                   H_QK, H_V, d_k, 
                                   d_v, BLOCK_COL, USE_GATE,
                                   NORMALIZE_QK,
                                   num_warps=num_warps)
-    return o, S
+    return o, S_out
