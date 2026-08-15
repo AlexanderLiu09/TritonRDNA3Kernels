@@ -18,3 +18,5 @@ w4a16_characterization.md
 migration.sh
 results/rocprof_smoke/
 .rocprofv3/
+/scratch
+conv_kernel_math.md
