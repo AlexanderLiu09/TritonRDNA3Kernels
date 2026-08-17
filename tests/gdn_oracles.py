@@ -72,6 +72,9 @@ __all__ = [
     "gated_delta_net_recurrent_oracle",
     "delta_net_decode_oracle",
     "gdn_recurrent_prefill_oracle",
+    "causal_conv_prefill_oracle",
+    "conv_cache_oracle",
+    "causal_conv_decode_oracle",
 ]
 
 
@@ -301,3 +304,112 @@ def gdn_recurrent_prefill_oracle(
         )
         outputs.append(o_i)
     return torch.cat(outputs, dim=1), state
+
+
+def causal_conv_prefill_oracle(
+    x: torch.Tensor,
+    weight: torch.Tensor,
+    use_silu: bool = True,
+) -> torch.Tensor:
+    """Depthwise causal conv over the fused QKV channels, prefill form.
+
+    Implements, per batch and per channel independently, with ``W`` taps::
+
+        y[t] = sum_j weight[:, j] * x[t - (W - 1) + j]
+
+    with zeros for positions before the sequence start. Two conventions are
+    load-bearing and pinned by ``test_delta_net_fused_conv.py`` against FLA
+    and the Transformers Qwen3.5 fallback rather than assumed:
+
+    1. **Tap order is cross-correlation.** ``weight[:, W - 1]`` (the last
+       column) multiplies the current token, ``weight[:, 0]`` the oldest.
+       This matches ``nn.Conv1d``'s checkpoint layout after ``squeeze(1)``.
+    2. **SiLU comes after the sum**, computed in fp32, and there is no bias
+       (Qwen3.5 sets ``conv_bias=False``).
+
+    Args:
+        x: Fused projection output, ``(B, T, HD)``. Any dtype; computation
+            runs in fp32.
+        weight: Filter taps, ``(HD, W)``.
+        use_silu: Whether to apply ``y * sigmoid(y)`` after the sum.
+
+    Returns:
+        ``y`` with shape ``(B, T, HD)`` in ``x``'s dtype.
+    """
+    t = x.shape[1]
+    w = weight.shape[-1]
+    xf = x.float()
+    wf = weight.float()
+
+    # W - 1 zeros in front of t = 0, so x[t - (W - 1) + j] == padded[t + j].
+    padded = F.pad(xf, (0, 0, w - 1, 0))
+    y = torch.zeros_like(xf)
+    for j in range(w):
+        y = y + padded[:, j : j + t, :] * wf[:, j]
+
+    if use_silu:
+        y = y * torch.sigmoid(y)
+    return y.to(x.dtype)
+
+
+def conv_cache_oracle(x: torch.Tensor, w: int = 4) -> torch.Tensor:
+    """The conv cache a prefill of ``x`` must leave behind.
+
+    The cache is the last ``w`` **raw** (pre-conv, pre-SiLU) tokens of the
+    prompt, zero-padded on the left when the prompt is shorter than ``w``,
+    laid out ``(B, HD, w)`` with taps fastest and slot 0 oldest. This is the
+    FLA / Transformers layout, and it is what the decode step consumes: its
+    window for the next token is ``[cache[:, :, 1:], x_next]``.
+
+    The cache is a pure copy of input values, never a computation, so tests
+    compare it bitwise (``torch.equal``), not to a tolerance.
+
+    Args:
+        x: Fused projection output, ``(B, T, HD)``.
+        w: Filter width. Defaults to Qwen3.5's ``CONV_KERNEL = 4``.
+
+    Returns:
+        The cache, ``(B, HD, w)``, in ``x``'s dtype.
+    """
+    b, t, hd = x.shape
+    cache = x.new_zeros(b, hd, w)
+    n = min(t, w)
+    cache[:, :, w - n :] = x[:, t - n :, :].transpose(1, 2)
+    return cache
+
+
+def causal_conv_decode_oracle(
+    x_t: torch.Tensor,
+    weight: torch.Tensor,
+    cache: torch.Tensor,
+    use_silu: bool = True,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """One decode step of the depthwise causal conv against a rolling cache.
+
+    Shift, append, dot: the new cache is ``[cache[:, :, 1:], x_t]`` (drop the
+    oldest slot, append the new raw token), and the output is that window
+    dotted with the taps, in fp32, SiLU after.
+
+    The invariant this encodes: after the update, the cache holds the last
+    ``W`` raw inputs **including the current token**, so the current window
+    and the post-update cache are the same tensor. The cache always stores
+    raw pre-SiLU values; the activation exists only in ``y``. A kernel that
+    writes activated values into its cache passes a single-step test and
+    diverges from the second step on, which is why
+    ``test_decode_two_steps_cache_stays_raw`` chains two steps.
+
+    Args:
+        x_t: The new token's fused projection, ``(B, HD)``.
+        weight: Filter taps, ``(HD, W)``.
+        cache: Incoming cache, ``(B, HD, W)``. Never mutated.
+        use_silu: Whether to apply ``y * sigmoid(y)`` after the sum.
+
+    Returns:
+        A pair ``(y, new_cache)`` with shapes ``(B, HD)`` and ``(B, HD, W)``,
+        both in ``x_t``'s dtype. ``new_cache`` is a fresh tensor.
+    """
+    new_cache = torch.cat([cache[:, :, 1:], x_t.unsqueeze(-1)], dim=-1)
+    y = (new_cache.float() * weight.float()).sum(dim=-1)
+    if use_silu:
+        y = y * torch.sigmoid(y)
+    return y.to(x_t.dtype), new_cache

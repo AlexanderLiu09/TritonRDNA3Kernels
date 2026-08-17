@@ -13,7 +13,7 @@ def _causal_conv_prefill_kernel(qkv_in_ptr, weight_ptr, qkv_out_ptr,
     pid_t = tl.program_id(1)
     pid_b = tl.program_id(2)
 
-    stride_QKVb = seqlen.to(tl.int64) * HD
+    stride_QKVb = seqlen * HD
     stride_QKVt = HD
 
     batch_start = pid_b * stride_QKVb
@@ -24,11 +24,11 @@ def _causal_conv_prefill_kernel(qkv_in_ptr, weight_ptr, qkv_out_ptr,
     QKV_in_block_ptr = tl.make_block_ptr(qkv_in_ptr + batch_start,
                                          shape=(seqlen, HD),
                                          strides=(stride_QKVt, 1),
-                                         offsets=(t_start - (W - 1) * stride_QKVt, hd_start),
+                                         offsets=(t_start - (W - 1), hd_start),
                                          block_shape=(BLOCK_T, BLOCK_HD),
                                          order=(1, 0))
 
-    QKV_out_block_ptr = tl.make_block_ptr(qkv_out_ptr,
+    QKV_out_block_ptr = tl.make_block_ptr(qkv_out_ptr + batch_start,
                                           shape=(seqlen, HD),
                                           strides=(stride_QKVt, 1),
                                           offsets=(t_start, hd_start),
@@ -55,12 +55,52 @@ def _causal_conv_prefill_kernel(qkv_in_ptr, weight_ptr, qkv_out_ptr,
 
 
 @triton.jit
-def _causal_conv_decode_kernel():
-    raise NotImplementedError
+def _causal_conv_decode_kernel(qkv_in_ptr, weight_ptr, cache_in_ptr, 
+                               qkv_out_ptr, cache_out_ptr, HD,
+                               W: tl.constexpr, BLOCK_HD: tl.constexpr, USE_SILU: tl.constexpr):
+    pid_hd = tl.program_id(0)
+    pid_b = tl.program_id(1)
+
+    QKV_batch_start = pid_b * HD
+    cache_batch_start = QKV_batch_start * (W - 1)
+    hd_start = pid_hd * BLOCK_HD
+
+    QKV_in_block_ptr = tl.make_block_ptr(qkv_in_ptr + QKV_batch_start,
+                                        shape=(1, HD),
+                                        strides=(HD, 1),
+                                        offsets=(0, hd_start),
+                                        block_shape=(1, BLOCK_HD),
+                                        order=(1, 0))
+
+    cache_in_block_ptr = tl.make_block_ptr(cache_in_ptr + cache_batch_start,
+                                           shape=(W - 1, HD),
+                                           strides=(HD, 1),
+                                           offsets=(0, hd_start),
+                                           block_shape=(W - 1, BLOCK_HD),
+                                           order=(1, 0))
+
+    QKV_out_block_ptr = tl.make_block_ptr(qkv_out_ptr + QKV_batch_start,
+                                            shape=(1, HD),
+                                            strides=(HD, 1),
+                                            offsets=(0, hd_start),
+                                            block_shape=(1, BLOCK_HD),
+                                            order=(1, 0))
+    
+    cache_out_block_ptr = tl.make_block_ptr(cache_out_ptr + cache_batch_start,
+                                               shape=(W - 1, HD),
+                                               strides=(HD, 1),
+                                               offsets=(0, hd_start),
+                                               block_shape=(W - 1, BLOCK_HD),
+                                               order=(1, 0))
+
+    
+    
+
+
 
 def causal_conv_prefill(qkv_in: torch.Tensor, weight: torch.Tensor, qkv_out: torch.Tensor = None,
                         BLOCK_T: int = 64, BLOCK_HD: int = 64, USE_SILU: bool = True,
-                        num_warps: int = 8):
+                        return_cache: bool = False, num_warps: int = 8):
     B, seqlen, HD = qkv_in.shape
     W = weight.shape[-1]
     assert HD % BLOCK_HD == 0, "HD must be divisble by BLOCK_HD"
@@ -69,13 +109,25 @@ def causal_conv_prefill(qkv_in: torch.Tensor, weight: torch.Tensor, qkv_out: tor
     if qkv_out is None:
         qkv_out = torch.empty_like(qkv_in)
 
+    if return_cache:
+        cache = torch.zeros(B, HD, W)
+        n = min(W, seqlen)
+        cache[:, :, W - n:] = qkv_in[:, -n, :].transpose(1, 2)
+
+    for name, x in [("qkv_in", qkv_in), ("weight", weight), ("qkv_out", qkv_out)]:
+            assert x.is_contiguous(), f"{name} must be contiguous"
+    
+
     grid = lambda meta: ((HD // meta["BLOCK_HD"]),
-                         triton.cdiv(seqlen, meta["BLOCK_T"], B))
+                         triton.cdiv(seqlen, meta["BLOCK_T"]), B)
     _causal_conv_prefill_kernel[grid](qkv_in, weight, qkv_out, 
                                       seqlen, HD, W, BLOCK_T,
-                                      BLOCK_HD, USE_SILU)
-    return qkv_out
+                                      BLOCK_HD, USE_SILU,
+                                      num_warps=num_warps)
+    return qkv_out, cache if return_cache else qkv_out
 
 
-def causal_conv_decode():
+def causal_conv_decode(qkv_in: torch.Tensor, weight: torch.Tensor, cache_in: torch.Tensor,
+                       qkv_out: torch.Tensor, cache_out: torch.Tensor, BLOCK_HD: int = 64,
+                       USE_SILU: bool = True, num_warps: int = 8):
     raise NotImplementedError
