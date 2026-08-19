@@ -21,7 +21,7 @@ def _delta_net_recurrent_kernel(q_ptr, k_ptr, v_ptr,
     #g: (B, T, H_V)
     pid_col = tl.program_id(0)
     pid_bh = tl.program_id(1) #defined as batch_idx + V_head_idx, 
-                              #so 0 + 0, 0 + 1, 0 + 2 ... 0 + 16
+                              #so 0 + 0, 0 + 1, 0 + 2 ... 0 + 15
                               # 1 + 0, 1 + 1, ...
 
     batch_idx = pid_bh // H_V

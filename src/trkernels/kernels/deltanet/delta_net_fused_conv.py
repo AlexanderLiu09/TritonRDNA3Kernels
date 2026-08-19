@@ -110,7 +110,7 @@ def _causal_conv_decode_kernel(qkv_in_ptr, weight_ptr, cache_in_ptr,
     acc = tl.sum(cache_block * weight_block, axis=1, keep_dims=False)
 
     if USE_SILU:
-            acc *= tl.sigmoid(acc)
+        acc *= tl.sigmoid(acc)
 
     tl.store(cache_out_block_ptr, cache_block.to(cache_out_ptr.dtype.element_ty))
     tl.store(QKV_out_1d_ptr, acc.to(qkv_out_ptr.dtype.element_ty))
@@ -122,12 +122,15 @@ def causal_conv_prefill(qkv_in: torch.Tensor, weight: torch.Tensor, qkv_out: tor
                         return_cache: bool = False, num_warps: int = 8):
     B, seqlen, HD = qkv_in.shape
     W = weight.shape[-1]
-    assert HD % BLOCK_HD == 0, "HD must be divisble by BLOCK_HD"
-    assert B * triton.cdiv(seqlen, BLOCK_T) * BLOCK_T * HD < 2**31, "numel must be less than int32 max val"
-
+    
     if qkv_out is None:
         qkv_out = torch.empty_like(qkv_in)
 
+    assert HD % BLOCK_HD == 0, "HD must be divisible by BLOCK_HD"
+    assert weight.shape[0] == HD, "weights must have as many channels as qkv"
+    assert B * triton.cdiv(seqlen, BLOCK_T) * BLOCK_T * HD < 2**31, "numel must be less than int32 max val"
+    assert qkv_out.shape == qkv_in.shape, "output qkv buffer must have identical shape as input qkv"
+    
     if return_cache:
         cache = torch.zeros((B, HD, W), dtype=qkv_out.dtype,
                             device=qkv_out.device)
@@ -146,24 +149,27 @@ def causal_conv_prefill(qkv_in: torch.Tensor, weight: torch.Tensor, qkv_out: tor
                                       num_warps=num_warps)
 
     if return_cache:
-        return qkv_out, cache,
+        return qkv_out, cache
     return qkv_out
 
 
 def causal_conv_decode(qkv_in: torch.Tensor, weight: torch.Tensor, cache_in: torch.Tensor,
-                       qkv_out: torch.Tensor, cache_out: torch.Tensor, BLOCK_HD: int = 64,
+                       qkv_out: torch.Tensor = None, cache_out: torch.Tensor = None, BLOCK_HD: int = 64,
                        USE_SILU: bool = True, num_warps: int = 8):
-
     B, HD = qkv_in.shape[0], qkv_in.shape[-1]
     W = weight.shape[-1]
-    assert HD % BLOCK_HD == 0, "HD must be divisble by BLOCK_HD"
 
     if qkv_out is None:
         qkv_out = torch.empty_like(qkv_in)
-
+    
     if cache_out is None:
         cache_out = torch.empty_like(cache_in)
-
+    
+    assert HD % BLOCK_HD == 0, "HD must be divisible by BLOCK_HD"
+    assert weight.shape[0] == HD, "weights must have as many channels as qkv"
+    assert qkv_out.shape == qkv_in.shape, "output qkv buffer must have identical shape as input qkv"
+    assert cache_out.shape == cache_in.shape, "output cache buffer must have identical shape as input cache"
+    
     for name, x in [("qkv_in", qkv_in), ("weight", weight), ("qkv_out", qkv_out),
                         ("cache_in", cache_in), ("cache_out", cache_out)]:
             assert x.is_contiguous(), f"{name} must be contiguous"
