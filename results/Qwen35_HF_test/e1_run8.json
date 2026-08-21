@@ -1,0 +1,322 @@
+{
+  "meta": {
+    "decode_steps": 8,
+    "model_path": "/home/alexander/.cache/huggingface/hub/models--Qwen--Qwen3.5-4B/snapshots/851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a",
+    "seed": 0,
+    "env": {
+      "HIP_VISIBLE_DEVICES": "0",
+      "TOKENIZERS_PARALLELISM": "false"
+    },
+    "triton_cache_before": {
+      "cache_dir": "/home/alexander/.triton/cache",
+      "exists": true,
+      "n_top_level_entries": 652,
+      "n_autotune_files": 16,
+      "autotune_files": [
+        "/home/alexander/.triton/cache/3ETAXDDNOYJ4MG46CKYT2AZQ5QVKPXYI5UBUJ5TYTAW4RR2V74JA/chunk_gated_delta_rule_fwd_kkt_solve_kernel.autotune.json",
+        "/home/alexander/.triton/cache/57QDXB5I2AFNIGZAM4LFRYHEPER334MACOY7ZCJORYLZBWUJ2MZQ/chunk_local_cumsum_scalar_kernel.autotune.json",
+        "/home/alexander/.triton/cache/6KDDVJBMAZGZYGOTCNMQNO4EX6HDGDFJKEQ4DP7JRXRX3ZS3GTLQ/chunk_fwd_kernel_o.autotune.json",
+        "/home/alexander/.triton/cache/AK4CQH373BEKRMOWQUCX5ZYX26XVCLCNWP54JWDGDD2HUH3VWBYQ/chunk_gated_delta_rule_fwd_kernel_h_blockdim64.autotune.json",
+        "/home/alexander/.triton/cache/AXYGT6L4Q53CMXHGHR5Q7WGEU3QSKHZRDA4WJQGXRDBWBTR7QEBA/chunk_gated_delta_rule_fwd_kernel_h_blockdim64.autotune.json",
+        "/home/alexander/.triton/cache/CE2NMLD57VHAIZ4RHLOHXHIGVRKV3BMGP55DEFSXZYRLWZUSKUVA/causal_conv1d_fwd_kernel.autotune.json",
+        "/home/alexander/.triton/cache/DAC6XKFRNOHWTNWS73D2EM3TYBKD5MOYCAV32W2DTEVM7NQEEXLA/layer_norm_gated_fwd_kernel.autotune.json",
+        "/home/alexander/.triton/cache/FH5OYN5CBVZLV2GMZ3DIQFEOQPVXQNEGMWNWRVXI7MFTHVEUSYJQ/chunk_local_cumsum_scalar_kernel.autotune.json",
+        "/home/alexander/.triton/cache/FINOGMDSBMNVHLGKB6O2UJ7E6K6XDPCHDFDFZ6OECBBYIND5XDZA/l2norm_fwd_kernel.autotune.json",
+        "/home/alexander/.triton/cache/I4YIYUCFBGC3TPKEDZLC5MQMQABRRPFDEU5T5JP6J3VBEYRKLQ5A/chunk_local_cumsum_scalar_kernel.autotune.json",
+        "/home/alexander/.triton/cache/LGR4LOYE7OWYOKO46ZV4TKWBVNRK4I7KFCM4XZQ6YNSTAZR7DL6Q/recompute_w_u_fwd_kernel.autotune.json",
+        "/home/alexander/.triton/cache/RPJLMII2S7TOFN24C6CRLTK2ZRVKUVI4SR4M222JYV23PDMJNBPA/chunk_gated_delta_rule_fwd_kernel_h_blockdim64.autotune.json",
+        "/home/alexander/.triton/cache/TO4HN77FAXSB7UOQ5NNUKQAKAUOSP7LOHXPY2SVIFM2FYPHAFRSA/recompute_w_u_fwd_kernel.autotune.json",
+        "/home/alexander/.triton/cache/TTQIP5AYSCYTM7G7BP36AVQSKTJEZUNAE5VTWGOKVVD3DLMCKW3Q/causal_conv1d_update_kernel.autotune.json",
+        "/home/alexander/.triton/cache/VYEDG55ZXUU2VC33XMT542RVW5VJE4F42ZS7W6G22SNG4SDKXU6A/chunk_gated_delta_rule_fwd_kkt_solve_kernel.autotune.json",
+        "/home/alexander/.triton/cache/WP77TE6X5RM736N4UUGUWWCTR2E7Q2R5KBCMSN5PNZTSA4BPRIPA/chunk_fwd_kernel_o.autotune.json"
+      ]
+    },
+    "vram_before_load_gb": {
+      "free": 16.936599552,
+      "total": 17.163091968
+    },
+    "model_class": "Qwen3_5ForCausalLM",
+    "attn_implementation": "sdpa",
+    "layer_types": [
+      "linear_attention",
+      "linear_attention",
+      "linear_attention",
+      "full_attention",
+      "linear_attention",
+      "linear_attention",
+      "linear_attention",
+      "full_attention",
+      "linear_attention",
+      "linear_attention",
+      "linear_attention",
+      "full_attention",
+      "linear_attention",
+      "linear_attention",
+      "linear_attention",
+      "full_attention",
+      "linear_attention",
+      "linear_attention",
+      "linear_attention",
+      "full_attention",
+      "linear_attention",
+      "linear_attention",
+      "linear_attention",
+      "full_attention",
+      "linear_attention",
+      "linear_attention",
+      "linear_attention",
+      "full_attention",
+      "linear_attention",
+      "linear_attention",
+      "linear_attention",
+      "full_attention"
+    ],
+    "vram_after_load_gb": {
+      "free": 8.269070336
+    },
+    "prompt_token_count": 63,
+    "generated_ids": [
+      198,
+      3710,
+      369,
+      279,
+      1822,
+      4374,
+      314,
+      411,
+      20438
+    ],
+    "generated_text": "\nWhat is the main idea of this passage",
+    "cache_class": "DynamicCache",
+    "cache_layer_classes": [
+      "LinearAttentionLayer",
+      "LinearAttentionLayer",
+      "LinearAttentionLayer",
+      "DynamicLayer",
+      "LinearAttentionLayer",
+      "LinearAttentionLayer",
+      "LinearAttentionLayer",
+      "DynamicLayer",
+      "LinearAttentionLayer",
+      "LinearAttentionLayer",
+      "LinearAttentionLayer",
+      "DynamicLayer",
+      "LinearAttentionLayer",
+      "LinearAttentionLayer",
+      "LinearAttentionLayer",
+      "DynamicLayer",
+      "LinearAttentionLayer",
+      "LinearAttentionLayer",
+      "LinearAttentionLayer",
+      "DynamicLayer",
+      "LinearAttentionLayer",
+      "LinearAttentionLayer",
+      "LinearAttentionLayer",
+      "DynamicLayer",
+      "LinearAttentionLayer",
+      "LinearAttentionLayer",
+      "LinearAttentionLayer",
+      "DynamicLayer",
+      "LinearAttentionLayer",
+      "LinearAttentionLayer",
+      "LinearAttentionLayer",
+      "DynamicLayer"
+    ],
+    "triton_cache_after": {
+      "cache_dir": "/home/alexander/.triton/cache",
+      "exists": true,
+      "n_top_level_entries": 652,
+      "n_autotune_files": 16,
+      "autotune_files": [
+        "/home/alexander/.triton/cache/3ETAXDDNOYJ4MG46CKYT2AZQ5QVKPXYI5UBUJ5TYTAW4RR2V74JA/chunk_gated_delta_rule_fwd_kkt_solve_kernel.autotune.json",
+        "/home/alexander/.triton/cache/57QDXB5I2AFNIGZAM4LFRYHEPER334MACOY7ZCJORYLZBWUJ2MZQ/chunk_local_cumsum_scalar_kernel.autotune.json",
+        "/home/alexander/.triton/cache/6KDDVJBMAZGZYGOTCNMQNO4EX6HDGDFJKEQ4DP7JRXRX3ZS3GTLQ/chunk_fwd_kernel_o.autotune.json",
+        "/home/alexander/.triton/cache/AK4CQH373BEKRMOWQUCX5ZYX26XVCLCNWP54JWDGDD2HUH3VWBYQ/chunk_gated_delta_rule_fwd_kernel_h_blockdim64.autotune.json",
+        "/home/alexander/.triton/cache/AXYGT6L4Q53CMXHGHR5Q7WGEU3QSKHZRDA4WJQGXRDBWBTR7QEBA/chunk_gated_delta_rule_fwd_kernel_h_blockdim64.autotune.json",
+        "/home/alexander/.triton/cache/CE2NMLD57VHAIZ4RHLOHXHIGVRKV3BMGP55DEFSXZYRLWZUSKUVA/causal_conv1d_fwd_kernel.autotune.json",
+        "/home/alexander/.triton/cache/DAC6XKFRNOHWTNWS73D2EM3TYBKD5MOYCAV32W2DTEVM7NQEEXLA/layer_norm_gated_fwd_kernel.autotune.json",
+        "/home/alexander/.triton/cache/FH5OYN5CBVZLV2GMZ3DIQFEOQPVXQNEGMWNWRVXI7MFTHVEUSYJQ/chunk_local_cumsum_scalar_kernel.autotune.json",
+        "/home/alexander/.triton/cache/FINOGMDSBMNVHLGKB6O2UJ7E6K6XDPCHDFDFZ6OECBBYIND5XDZA/l2norm_fwd_kernel.autotune.json",
+        "/home/alexander/.triton/cache/I4YIYUCFBGC3TPKEDZLC5MQMQABRRPFDEU5T5JP6J3VBEYRKLQ5A/chunk_local_cumsum_scalar_kernel.autotune.json",
+        "/home/alexander/.triton/cache/LGR4LOYE7OWYOKO46ZV4TKWBVNRK4I7KFCM4XZQ6YNSTAZR7DL6Q/recompute_w_u_fwd_kernel.autotune.json",
+        "/home/alexander/.triton/cache/RPJLMII2S7TOFN24C6CRLTK2ZRVKUVI4SR4M222JYV23PDMJNBPA/chunk_gated_delta_rule_fwd_kernel_h_blockdim64.autotune.json",
+        "/home/alexander/.triton/cache/TO4HN77FAXSB7UOQ5NNUKQAKAUOSP7LOHXPY2SVIFM2FYPHAFRSA/recompute_w_u_fwd_kernel.autotune.json",
+        "/home/alexander/.triton/cache/TTQIP5AYSCYTM7G7BP36AVQSKTJEZUNAE5VTWGOKVVD3DLMCKW3Q/causal_conv1d_update_kernel.autotune.json",
+        "/home/alexander/.triton/cache/VYEDG55ZXUU2VC33XMT542RVW5VJE4F42ZS7W6G22SNG4SDKXU6A/chunk_gated_delta_rule_fwd_kkt_solve_kernel.autotune.json",
+        "/home/alexander/.triton/cache/WP77TE6X5RM736N4UUGUWWCTR2E7Q2R5KBCMSN5PNZTSA4BPRIPA/chunk_fwd_kernel_o.autotune.json"
+      ]
+    }
+  },
+  "e1_before_prefill": {
+    "module_globals": {
+      "causal_conv1d_fn": {
+        "repr": "None"
+      },
+      "causal_conv1d_update": {
+        "repr": "None"
+      },
+      "chunk_gated_delta_rule": {
+        "repr": "<function chunk_gated_delta_rule at 0x76f56df011c0>",
+        "module": "fla.ops.gated_delta_rule.chunk",
+        "qualname": "chunk_gated_delta_rule"
+      },
+      "fused_recurrent_gated_delta_rule": {
+        "repr": "<function fused_recurrent_gated_delta_rule at 0x76f56df01760>",
+        "module": "fla.ops.gated_delta_rule.fused_recurrent",
+        "qualname": "fused_recurrent_gated_delta_rule"
+      },
+      "FusedRMSNormGated": {
+        "repr": "<class 'fla.modules.fused_norm_gate.FusedRMSNormGated'>",
+        "module": "fla.modules.fused_norm_gate",
+        "qualname": "FusedRMSNormGated"
+      },
+      "is_fast_path_available": {
+        "repr": "False",
+        "module": null,
+        "qualname": null
+      },
+      "torch_causal_conv1d_update": {
+        "repr": "<function torch_causal_conv1d_update at 0x76f56d77ee80>",
+        "module": "transformers.models.qwen3_5.modeling_qwen3_5",
+        "qualname": "torch_causal_conv1d_update"
+      },
+      "torch_chunk_gated_delta_rule": {
+        "repr": "<function torch_chunk_gated_delta_rule at 0x76f56d77f2e0>",
+        "module": "transformers.models.qwen3_5.modeling_qwen3_5",
+        "qualname": "torch_chunk_gated_delta_rule"
+      },
+      "torch_recurrent_gated_delta_rule": {
+        "repr": "<function torch_recurrent_gated_delta_rule at 0x76f56d77f380>",
+        "module": "transformers.models.qwen3_5.modeling_qwen3_5",
+        "qualname": "torch_recurrent_gated_delta_rule"
+      }
+    },
+    "gdn_layer": {
+      "layer_idx": 0,
+      "causal_conv1d_fn": {
+        "repr": "None"
+      },
+      "causal_conv1d_update": {
+        "repr": "<function torch_causal_conv1d_update at 0x76f56d77ee80>",
+        "module": "transformers.models.qwen3_5.modeling_qwen3_5",
+        "qualname": "torch_causal_conv1d_update"
+      },
+      "chunk_gated_delta_rule": {
+        "repr": "<function chunk_gated_delta_rule at 0x76f56df011c0>",
+        "module": "fla.ops.gated_delta_rule.chunk",
+        "qualname": "chunk_gated_delta_rule"
+      },
+      "recurrent_gated_delta_rule": {
+        "repr": "<function fused_recurrent_gated_delta_rule at 0x76f56df01760>",
+        "module": "fla.ops.gated_delta_rule.fused_recurrent",
+        "qualname": "fused_recurrent_gated_delta_rule"
+      },
+      "norm_class": "fla.modules.fused_norm_gate.FusedRMSNormGated",
+      "conv1d_class": "torch.nn.modules.conv.Conv1d"
+    },
+    "attention": {
+      "layer_idx": 3,
+      "self_attn_class": "Qwen3_5Attention",
+      "_attn_implementation": "sdpa",
+      "sdpa_interface": {
+        "repr": "<function sdpa_attention_forward at 0x76f6b7557c40>",
+        "module": "transformers.integrations.sdpa_attention",
+        "qualname": "sdpa_attention_forward"
+      }
+    },
+    "class_evidence": {
+      "forward_qualname": "force_accelerate_hooks.<locals>.decorator.<locals>.wrapped",
+      "forward_module": "transformers.integrations.accelerate",
+      "kernel_layer_name": null,
+      "is_fast_path_available": false
+    }
+  },
+  "e1_after_decode": {
+    "module_globals": {
+      "causal_conv1d_fn": {
+        "repr": "None"
+      },
+      "causal_conv1d_update": {
+        "repr": "None"
+      },
+      "chunk_gated_delta_rule": {
+        "repr": "<function chunk_gated_delta_rule at 0x76f56df011c0>",
+        "module": "fla.ops.gated_delta_rule.chunk",
+        "qualname": "chunk_gated_delta_rule"
+      },
+      "fused_recurrent_gated_delta_rule": {
+        "repr": "<function fused_recurrent_gated_delta_rule at 0x76f56df01760>",
+        "module": "fla.ops.gated_delta_rule.fused_recurrent",
+        "qualname": "fused_recurrent_gated_delta_rule"
+      },
+      "FusedRMSNormGated": {
+        "repr": "<class 'fla.modules.fused_norm_gate.FusedRMSNormGated'>",
+        "module": "fla.modules.fused_norm_gate",
+        "qualname": "FusedRMSNormGated"
+      },
+      "is_fast_path_available": {
+        "repr": "False",
+        "module": null,
+        "qualname": null
+      },
+      "torch_causal_conv1d_update": {
+        "repr": "<function torch_causal_conv1d_update at 0x76f56d77ee80>",
+        "module": "transformers.models.qwen3_5.modeling_qwen3_5",
+        "qualname": "torch_causal_conv1d_update"
+      },
+      "torch_chunk_gated_delta_rule": {
+        "repr": "<function torch_chunk_gated_delta_rule at 0x76f56d77f2e0>",
+        "module": "transformers.models.qwen3_5.modeling_qwen3_5",
+        "qualname": "torch_chunk_gated_delta_rule"
+      },
+      "torch_recurrent_gated_delta_rule": {
+        "repr": "<function torch_recurrent_gated_delta_rule at 0x76f56d77f380>",
+        "module": "transformers.models.qwen3_5.modeling_qwen3_5",
+        "qualname": "torch_recurrent_gated_delta_rule"
+      }
+    },
+    "gdn_layer": {
+      "layer_idx": 0,
+      "causal_conv1d_fn": {
+        "repr": "None"
+      },
+      "causal_conv1d_update": {
+        "repr": "<function torch_causal_conv1d_update at 0x76f56d77ee80>",
+        "module": "transformers.models.qwen3_5.modeling_qwen3_5",
+        "qualname": "torch_causal_conv1d_update"
+      },
+      "chunk_gated_delta_rule": {
+        "repr": "<function chunk_gated_delta_rule at 0x76f56df011c0>",
+        "module": "fla.ops.gated_delta_rule.chunk",
+        "qualname": "chunk_gated_delta_rule"
+      },
+      "recurrent_gated_delta_rule": {
+        "repr": "<function fused_recurrent_gated_delta_rule at 0x76f56df01760>",
+        "module": "fla.ops.gated_delta_rule.fused_recurrent",
+        "qualname": "fused_recurrent_gated_delta_rule"
+      },
+      "norm_class": "fla.modules.fused_norm_gate.FusedRMSNormGated",
+      "conv1d_class": "torch.nn.modules.conv.Conv1d"
+    },
+    "attention": {
+      "layer_idx": 3,
+      "self_attn_class": "Qwen3_5Attention",
+      "_attn_implementation": "sdpa",
+      "sdpa_interface": {
+        "repr": "<function sdpa_attention_forward at 0x76f6b7557c40>",
+        "module": "transformers.integrations.sdpa_attention",
+        "qualname": "sdpa_attention_forward"
+      }
+    },
+    "class_evidence": {
+      "forward_qualname": "force_accelerate_hooks.<locals>.decorator.<locals>.wrapped",
+      "forward_module": "transformers.integrations.accelerate",
+      "kernel_layer_name": null,
+      "is_fast_path_available": false
+    }
+  },
+  "e1_snapshots_equal": true,
+  "transformers_warnings": [
+    "The fast path is not available because one of the required library is not installed. Falling back to torch implementation. To install follow https://github.com/fla-org/flash-linear-attention#installation and https://github.com/Dao-AILab/causal-conv1d"
+  ]
+}
