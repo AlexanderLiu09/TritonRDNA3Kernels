@@ -122,7 +122,7 @@ def flash_attention_fwd_kernel(q_ptr, k_ptr, v_ptr, o_ptr,
     tl.store(o_block_ptr, o_acc.to(o_ptr.dtype.element_ty), boundary_check=(0, 1))
 
 def flash_attention_fwd(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, causal: bool,
-                        BLOCK_r: int = 64, BLOCK_c: int = 64):
+                        BLOCK_r: int = 64, BLOCK_c: int = 64, num_warps: int = 4):
     """Launch flash_attention_fwd_kernel to compute attention over a 4D batch.
 
     Flattens (B, H) into a single B*H program axis (attention is independent per
@@ -166,5 +166,5 @@ def flash_attention_fwd(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, causa
                                      v_flat.stride(0), v_flat.stride(1), v_flat.stride(2),
                                      o.stride(0), o.stride(1), o.stride(2), 
                                      N_q, N_kv, scale, d_k, d_v,
-                                     BLOCK_r, BLOCK_c, causal)
+                                     BLOCK_r, BLOCK_c, causal, num_warps=num_warps)
     return o.view(B, H, N_q, d_v)

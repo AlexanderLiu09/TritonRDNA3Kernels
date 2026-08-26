@@ -155,7 +155,7 @@ def causal_conv_prefill(qkv_in: torch.Tensor, weight: torch.Tensor, qkv_out: tor
 
 def causal_conv_decode(qkv_in: torch.Tensor, weight: torch.Tensor, cache_in: torch.Tensor,
                        qkv_out: torch.Tensor = None, cache_out: torch.Tensor = None, BLOCK_HD: int = 64,
-                       USE_SILU: bool = True, num_warps: int = 8):
+                       USE_SILU: bool = True, return_cache: bool = True, num_warps: int = 8):
     B, HD = qkv_in.shape[0], qkv_in.shape[-1]
     W = weight.shape[-1]
 
@@ -179,4 +179,6 @@ def causal_conv_decode(qkv_in: torch.Tensor, weight: torch.Tensor, cache_in: tor
                                      qkv_out, cache_out, HD,
                                      W, BLOCK_HD, USE_SILU,
                                      num_warps=num_warps)
-    return qkv_out, cache_out
+    if return_cache:
+        return qkv_out, cache_out
+    return qkv_out

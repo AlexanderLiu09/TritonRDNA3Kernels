@@ -142,10 +142,11 @@ def bench_flash_attention(B, H, N, d, dtype, causal):
     v = torch.randn((B, H, N, d), device="cuda", dtype=dtype)
     flops = attention_flops(B, H, N, d, causal)
 
-    r_kernel = benchmark(lambda: flash_attention_fwd(q, k, v, causal=causal), flops=flops)
+    r_kernel = benchmark(lambda: flash_attention_fwd(q, k, v, causal=causal), flops=flops, warmup=100, rep=1000)
     r_sdpa = benchmark(
         lambda: torch.nn.functional.scaled_dot_product_attention(q, k, v, is_causal=causal),
         flops=flops,
+        warmup=100, rep=1000
     )
     print(f"  B={B} H={H} N={N} d={d} causal={causal}  "
           f"kernel: {r_kernel}  |  SDPA: {r_sdpa}")
