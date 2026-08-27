@@ -1,4 +1,5 @@
 from __future__ import annotations
+from .backends import DecodeExtensionHooks
 
 from typing import Any
 
@@ -51,3 +52,9 @@ def trkernels_decode_delta_rule(
     if not output_final_state:
         S = None
     return O, S
+
+def build_hooks():
+    return DecodeExtensionHooks(
+        convolution=trkernels_decode_convolution,
+        delta_rule=trkernels_decode_delta_rule,
+    )
