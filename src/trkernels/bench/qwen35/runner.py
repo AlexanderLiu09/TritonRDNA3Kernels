@@ -1,4 +1,4 @@
-"""Model loading, parity checks, and timing for Qwen3.5 decode policies."""
+"""Model loading, parity checks, and timing for the vendored Qwen3.5 model."""
 
 from __future__ import annotations
 
@@ -11,13 +11,16 @@ import statistics
 import time
 from typing import Any
 
-from .backends import BackendRegistry
-from .install import AuditCounters, install_policy
-from .policy import RunPolicy, stock_policy, validate_decode_mvp_policy
+from .adapters import DEFAULT_BACKENDS, resolve_backends, set_backends
 
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
 AUDIT_ENV_PATH = REPO_ROOT / "results" / "Qwen35_HF_test" / "env.json"
+
+# The transformers release the vendored modeling file was copied from. A different
+# installed version still runs, but the helper imports and cache API the vendored
+# file leans on are 5.x-era surfaces, so the environment capture flags a mismatch.
+VENDORED_TRANSFORMERS = "5.14.1"
 
 PROMPT = (
     "The city library reopened after three years of renovation, and the reading rooms "
@@ -54,14 +57,38 @@ def resolve_model_path(model_path: str | os.PathLike[str] | None = None) -> Path
     return resolved
 
 
-def _validate_before_load(policy: RunPolicy, registry: BackendRegistry) -> None:
-    validate_decode_mvp_policy(policy)
-    registry.validate_policy(policy)
+def _verify_loaded_weights(model: Any, model_path: Path) -> None:
+    """Fail loudly if the language_model key remap did not populate the model.
+
+    The vendored class is custom code to transformers, which therefore skips its
+    built-in qwen3_5_text PrefixChange conversion; without the key_mapping passed
+    in _load_model every parameter would silently keep its random initialization.
+    """
+
+    import torch
+    from safetensors import safe_open
+
+    if model.lm_head.weight.data_ptr() != model.model.embed_tokens.weight.data_ptr():
+        raise HarnessError("lm_head is not tied to embed_tokens; weight loading is suspect")
+
+    checkpoint_key = "model.language_model.layers.0.linear_attn.A_log"
+    index = json.loads((model_path / "model.safetensors.index.json").read_text())
+    shard = index["weight_map"][checkpoint_key]
+    with safe_open(str(model_path / shard), framework="pt", device="cpu") as handle:
+        reference = handle.get_tensor(checkpoint_key)
+    loaded = model.model.layers[0].linear_attn.A_log.detach().cpu()
+    if not torch.equal(loaded, reference.to(loaded.dtype)):
+        raise HarnessError(
+            "model.model.layers[0].linear_attn.A_log does not match the checkpoint; "
+            "the model.language_model key remap did not apply"
+        )
 
 
 def _load_model(model_path: Path):
     import torch
-    from transformers import AutoModelForCausalLM, AutoTokenizer
+    from transformers import AutoConfig, AutoTokenizer
+
+    from .modeling_qwen3_5 import Qwen3_5ForCausalLM
 
     if os.environ.get("HSA_OVERRIDE_GFX_VERSION"):
         raise HarnessError("HSA_OVERRIDE_GFX_VERSION is set; refusing a non-native target")
@@ -70,12 +97,18 @@ def _load_model(model_path: Path):
 
     torch.manual_seed(0)
     tokenizer = AutoTokenizer.from_pretrained(model_path, local_files_only=True)
-    model = AutoModelForCausalLM.from_pretrained(
+    config = AutoConfig.from_pretrained(model_path, local_files_only=True)
+    model = Qwen3_5ForCausalLM.from_pretrained(
         model_path,
+        config=config.get_text_config(),
         dtype=torch.bfloat16,
         attn_implementation="sdpa",
         local_files_only=True,
+        # The checkpoint stores text weights under model.language_model.*; transformers
+        # skips its built-in rename for custom-code classes, so supply it explicitly.
+        key_mapping={r"^model\.language_model\.": "model."},
     )
+    _verify_loaded_weights(model, model_path)
     model.to("cuda:0")
     model.eval()
     return model, tokenizer
@@ -89,7 +122,8 @@ def _environment(model_path: Path, model: Any) -> dict[str, Any]:
     import torch
     import transformers
     import triton
-    import transformers.models.qwen3_5.modeling_qwen3_5 as modeling_qwen3_5
+
+    from . import modeling_qwen3_5
 
     try:
         import fla
@@ -111,6 +145,8 @@ def _environment(model_path: Path, model: Any) -> dict[str, Any]:
         "torch_hip": torch.version.hip,
         "triton": triton.__version__,
         "transformers": transformers.__version__,
+        "vendored_from_transformers": VENDORED_TRANSFORMERS,
+        "vendored_version_mismatch": transformers.__version__ != VENDORED_TRANSFORMERS,
         "transformers_modeling_file": modeling_qwen3_5.__file__,
         "fla": fla_environment,
         "device": torch.cuda.get_device_name(0),
@@ -235,22 +271,20 @@ def _compare_cache(
     }
 
 
-def run_audit(
-    policy: RunPolicy,
-    registry: BackendRegistry,
+def run_smoke(
+    backends: dict[str, str] | None = None,
     *,
     model_path: str | os.PathLike[str] | None = None,
 ) -> dict[str, Any]:
-    """Resolve bindings and prove one decode token reaches every GDN adapter."""
+    """Run one prefill and one greedy decode step under the requested backends."""
 
     import torch
 
-    _validate_before_load(policy, registry)
+    applied = resolve_backends(**(backends or {}))
     resolved_path = resolve_model_path(model_path)
     model, tokenizer = _load_model(resolved_path)
+    set_backends(model, **applied)
     ids = _input_ids(tokenizer)
-    counters = AuditCounters()
-    manifest = install_policy(model, policy, registry, audit_counters=counters)
     with torch.inference_mode():
         output = model(input_ids=ids, use_cache=True, logits_to_keep=1)
         next_ids = output.logits[:, -1, :].argmax(dim=-1, keepdim=True)
@@ -261,20 +295,19 @@ def run_audit(
             logits_to_keep=1,
         )
         torch.cuda.synchronize()
+        finite = bool(torch.isfinite(output.logits).all())
+    if not finite:
+        raise HarnessError("smoke run produced non-finite logits")
     layer_types = list(model.config.layer_types)
     result = {
-        "schema_version": 1,
-        "mode": "audit",
-        "policy": policy.to_dict(),
-        "resolution": manifest,
+        "schema_version": 2,
+        "mode": "smoke",
+        "backends": applied,
         "environment": _environment(resolved_path, model),
         "workload": _workload(ids, decode_steps=1),
-        "audit": {
-            "calls": dict(counters.calls),
-            "expected_calls_per_operation": layer_types.count("linear_attention"),
-            "passed": all(
-                count == layer_types.count("linear_attention") for count in counters.calls.values()
-            ),
+        "smoke": {
+            "finite_logits": finite,
+            "decode_token_id": int(output.logits[:, -1, :].argmax(dim=-1)[0]),
         },
         "cache": _cache_summary(output.past_key_values, layer_types),
         "correctness": None,
@@ -285,27 +318,25 @@ def run_audit(
 
 
 def run_parity(
-    policy: RunPolicy,
-    registry: BackendRegistry,
+    backends: dict[str, str] | None = None,
     *,
     model_path: str | os.PathLike[str] | None = None,
     decode_steps: int = 2,
 ) -> dict[str, Any]:
-    """Compare stock and candidate decode while replaying reference tokens."""
+    """Compare stock and candidate backends while replaying reference tokens."""
 
     import torch
 
     if decode_steps < 1:
         raise ValueError("decode_steps must be at least 1")
-    _validate_before_load(policy, registry)
-    reference_policy = stock_policy()
-    _validate_before_load(reference_policy, registry)
+    candidate = resolve_backends(**(backends or {}))
+    reference = dict(DEFAULT_BACKENDS)
     resolved_path = resolve_model_path(model_path)
     model, tokenizer = _load_model(resolved_path)
     ids = _input_ids(tokenizer)
     layer_types = list(model.config.layer_types)
 
-    reference_manifest = install_policy(model, reference_policy, registry)
+    set_backends(model, **reference)
     reference_tokens: list[int] = []
     with torch.inference_mode():
         reference_prefill = model(input_ids=ids, use_cache=True, logits_to_keep=1)
@@ -313,7 +344,7 @@ def run_parity(
         reference_prefill_logits = reference_prefill.logits[:, -1, :].detach().cpu().clone()
         next_reference_ids = reference_prefill.logits[:, -1, :].argmax(dim=-1, keepdim=True)
 
-    candidate_manifest = install_policy(model, policy, registry)
+    set_backends(model, **candidate)
     step_results = []
     candidate_tokens = []
     with torch.inference_mode():
@@ -325,7 +356,7 @@ def run_parity(
         for step in range(decode_steps):
             # Keep both caches live and compare immediately. This avoids retaining
             # roughly 50 MB of recurrent-state snapshots for every requested step.
-            install_policy(model, reference_policy, registry)
+            set_backends(model, **reference)
             reference_output = model(
                 input_ids=next_reference_ids,
                 past_key_values=reference_cache,
@@ -339,7 +370,7 @@ def run_parity(
             reference_token = int(reference_next_ids[0, 0])
             reference_tokens.append(reference_token)
 
-            install_policy(model, policy, registry)
+            set_backends(model, **candidate)
             candidate_output = model(
                 input_ids=next_reference_ids,
                 past_key_values=candidate_cache,
@@ -383,12 +414,11 @@ def run_parity(
         and all_recurrent_caches_pass
     )
     result = {
-        "schema_version": 1,
+        "schema_version": 2,
         "mode": "parity",
-        "policy": policy.to_dict(),
-        "resolution": {
-            "reference": reference_manifest,
-            "candidate": candidate_manifest,
+        "backends": {
+            "reference": reference,
+            "candidate": candidate,
         },
         "environment": _environment(resolved_path, model),
         "workload": _workload(ids, decode_steps=decode_steps),
@@ -414,24 +444,8 @@ def run_parity(
     return result
 
 
-def _timed_forward(model: Any, **kwargs: Any) -> tuple[Any, float, float]:
-    import torch
-
-    torch.cuda.synchronize()
-    start_event = torch.cuda.Event(enable_timing=True)
-    end_event = torch.cuda.Event(enable_timing=True)
-    wall_start = time.perf_counter()
-    start_event.record()
-    output = model(**kwargs)
-    end_event.record()
-    torch.cuda.synchronize()
-    wall_ms = (time.perf_counter() - wall_start) * 1000.0
-    return output, float(start_event.elapsed_time(end_event)), wall_ms
-
-
 def run_benchmark(
-    policy: RunPolicy,
-    registry: BackendRegistry,
+    backends: dict[str, str] | None = None,
     *,
     model_path: str | os.PathLike[str] | None = None,
     decode_steps: int = 64,
@@ -448,11 +462,11 @@ def run_benchmark(
         raise ValueError("warmup_steps cannot be negative")
     if rounds < 1:
         raise ValueError("rounds must be at least 1")
-    _validate_before_load(policy, registry)
+    applied = resolve_backends(**(backends or {}))
     resolved_path = resolve_model_path(model_path)
     model, tokenizer = _load_model(resolved_path)
+    set_backends(model, **applied)
     ids = _input_ids(tokenizer)
-    manifest = install_policy(model, policy, registry)
 
     # Compile and populate library caches before any recorded round.
     with torch.inference_mode():
@@ -474,9 +488,17 @@ def run_benchmark(
     round_results = []
     with torch.inference_mode():
         for round_index in range(rounds):
-            prefill, prefill_hip_ms, prefill_wall_ms = _timed_forward(
-                model, input_ids=ids, use_cache=True, logits_to_keep=1
-            )
+            torch.cuda.synchronize()
+            prefill_start = torch.cuda.Event(enable_timing=True)
+            prefill_end = torch.cuda.Event(enable_timing=True)
+            prefill_wall_start = time.perf_counter()
+            prefill_start.record()
+            prefill = model(input_ids=ids, use_cache=True, logits_to_keep=1)
+            prefill_end.record()
+            torch.cuda.synchronize()
+            prefill_wall_ms = (time.perf_counter() - prefill_wall_start) * 1000.0
+            prefill_hip_ms = float(prefill_start.elapsed_time(prefill_end))
+
             cache = prefill.past_key_values
             next_ids = prefill.logits[:, -1, :].argmax(dim=-1, keepdim=True)
             for _ in range(warmup_steps):
@@ -523,10 +545,9 @@ def run_benchmark(
         return float(statistics.median(row[field] for row in round_results))
 
     result = {
-        "schema_version": 1,
+        "schema_version": 2,
         "mode": "benchmark",
-        "policy": policy.to_dict(),
-        "resolution": manifest,
+        "backends": applied,
         "environment": _environment(resolved_path, model),
         "workload": _workload(ids, decode_steps, warmup_steps, rounds),
         "correctness": None,
@@ -556,9 +577,10 @@ __all__ = [
     "FP32_STATE_REL_TOL",
     "HarnessError",
     "PROMPT",
+    "VENDORED_TRANSFORMERS",
     "resolve_model_path",
-    "run_audit",
     "run_benchmark",
     "run_parity",
+    "run_smoke",
     "write_result",
 ]

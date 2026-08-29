@@ -1,45 +1,39 @@
-"""Qwen3.5 decode backend selection, parity, and benchmark harness."""
+"""Qwen3.5 vendored-model backend selection, parity, and benchmark harness."""
 
-from .backends import (
-    BackendRegistry,
-    BackendSpec,
-    DecodeExtensionHooks,
-    UnavailableBackendError,
-    UnknownBackendError,
-    build_registry,
-    load_extension_factory,
+from .adapters import (
+    ALLOWED_BACKENDS,
+    DEFAULT_BACKENDS,
+    SEAMS,
+    get_backends,
+    resolve_backends,
+    set_backends,
 )
-from .install import AuditCounters, ModelStructureError, install_policy
-from .policy import (
-    PhasePolicy,
-    PolicyError,
-    RunPolicy,
-    decode_policy,
-    stock_policy,
-    validate_decode_mvp_policy,
+from .runner import (
+    BF16_REL_TOL,
+    FP32_STATE_REL_TOL,
+    HarnessError,
+    VENDORED_TRANSFORMERS,
+    resolve_model_path,
+    run_benchmark,
+    run_parity,
+    run_smoke,
+    write_result,
 )
-from .runner import resolve_model_path, run_audit, run_benchmark, run_parity, write_result
 
 __all__ = [
-    "AuditCounters",
-    "BackendRegistry",
-    "BackendSpec",
-    "DecodeExtensionHooks",
-    "ModelStructureError",
-    "PhasePolicy",
-    "PolicyError",
-    "RunPolicy",
-    "UnavailableBackendError",
-    "UnknownBackendError",
-    "build_registry",
-    "decode_policy",
-    "install_policy",
-    "load_extension_factory",
+    "ALLOWED_BACKENDS",
+    "BF16_REL_TOL",
+    "DEFAULT_BACKENDS",
+    "FP32_STATE_REL_TOL",
+    "HarnessError",
+    "SEAMS",
+    "VENDORED_TRANSFORMERS",
+    "get_backends",
+    "resolve_backends",
     "resolve_model_path",
-    "run_audit",
     "run_benchmark",
     "run_parity",
-    "stock_policy",
-    "validate_decode_mvp_policy",
+    "run_smoke",
+    "set_backends",
     "write_result",
 ]
