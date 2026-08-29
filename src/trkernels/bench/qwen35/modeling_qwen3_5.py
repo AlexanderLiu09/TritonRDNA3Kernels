@@ -451,7 +451,33 @@ class Qwen3_5GatedDeltaNet(nn.Module):
             #   "trkernels"      -> adapters.trkernels_decode_convolution
             # Assign the result to mixed_qkv, and end with:
             #   else: raise ValueError(f"unknown decode conv backend {self.decode_conv_backend!r}")
-            raise NotImplementedError("TODO(human): decode convolution dispatch")
+            weight, bias = self.conv1d.weight.squeeze(1), self.conv1d.bias
+            if self.decode_conv_backend == "torch":
+                mixed_qkv = torch_causal_conv1d_update(hidden_states=mixed_qkv,
+                                                       conv_state=conv_state,
+                                                       weight=weight,
+                                                       bias=bias,
+                                                       activation=self.activation)
+            elif self.decode_conv_backend == "fla":
+                mixed_qkv = adapters.fla_decode_convolution(hidden_states=mixed_qkv,
+                                                            conv_state=conv_state,
+                                                            weight=weight,
+                                                            bias=bias,
+                                                            activation=self.activation)
+            elif self.decode_conv_backend == "causal_conv1d":
+                mixed_qkv = adapters.external_decode_convolution(hidden_states=mixed_qkv,
+                                                                 conv_state=conv_state,
+                                                                 weight=weight,
+                                                                 bias=bias,
+                                                                 activation=self.activation)
+            elif self.decode_conv_backend == "trkernels":
+                mixed_qkv = adapters.trkernels_decode_convolution(hidden_states=mixed_qkv,
+                                                                  conv_state=conv_state,
+                                                                  weight=weight,
+                                                                  bias=bias,
+                                                                  activation=self.activation)
+            else:
+                raise NotImplemented("Specified decode convolution backend not suppported")
             # TODO(human) END
         else:
             # Multi-token forward (prefill, or chunked-tokens decode when the cache has prior state).
@@ -482,7 +508,7 @@ class Qwen3_5GatedDeltaNet(nn.Module):
             #                           self.activation)
             # Assign the result to mixed_qkv, and end with:
             #   else: raise ValueError(f"unknown prefill conv backend {self.prefill_conv_backend!r}")
-            raise NotImplementedError("TODO(human): prefill convolution dispatch")
+            raise NotImplementedError
             # TODO(human) END
             if use_precomputed_states:
                 mixed_qkv = mixed_qkv[:, :, -seq_len:]
