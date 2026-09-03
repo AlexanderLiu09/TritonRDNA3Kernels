@@ -433,6 +433,7 @@ class Qwen3_5GatedDeltaNet(nn.Module):
         b = self.in_proj_b(hidden_states)
         a = self.in_proj_a(hidden_states)
 
+        weight, bias = self.conv1d.weight.squeeze(1), self.conv1d.bias
         if use_precomputed_states and seq_len == 1:
             # Single-token cached decode: the per-step kernel must update conv_state IN PLACE.
             #
@@ -451,7 +452,6 @@ class Qwen3_5GatedDeltaNet(nn.Module):
             #   "trkernels"      -> adapters.trkernels_decode_convolution
             # Assign the result to mixed_qkv, and end with:
             #   else: raise ValueError(f"unknown decode conv backend {self.decode_conv_backend!r}")
-            weight, bias = self.conv1d.weight.squeeze(1), self.conv1d.bias
             if self.decode_conv_backend == "torch":
                 mixed_qkv = torch_causal_conv1d_update(hidden_states=mixed_qkv,
                                                        conv_state=conv_state,
@@ -508,8 +508,23 @@ class Qwen3_5GatedDeltaNet(nn.Module):
             #                           self.activation)
             # Assign the result to mixed_qkv, and end with:
             #   else: raise ValueError(f"unknown prefill conv backend {self.prefill_conv_backend!r}")
-            raise NotImplementedError
-            # TODO(human) END
+            #NOTE Q kwargs seq idx and lack thereof for trkernels
+            if self.prefill_conv_backend == "torch":
+                raise NotImplementedError("TODO prefill convolution dispatch")
+            elif self.prefill_conv_backend == "causal_conv1d":
+                mixed_qkv = adapters.external_prefill_convolution(mixed_qkv, 
+                                                                  weight=weight,
+                                                                  bias=bias,
+                                                                  activation=self.activation,
+                                                                  seq_idx=kwargs.get("seq_idx"))
+            elif self.prefill_conv_backend == "trkernels":
+                mixed_qkv = adapters.trkernels_prefill_convolution(mixed_qkv,
+                                                                   weight=weight,
+                                                                   bias=bias,
+                                                                   activation=self.activation)
+            else:
+                raise NotImplementedError("Specified prefill convolution backend not supported")
+            # TODO FLA prefill
             if use_precomputed_states:
                 mixed_qkv = mixed_qkv[:, :, -seq_len:]
 
@@ -531,9 +546,11 @@ class Qwen3_5GatedDeltaNet(nn.Module):
         beta = b.sigmoid()
         # If the model is loaded in fp16, without the .float() here, A might be -inf
         g = -self.A_log.float().exp() * F.softplus(a.float() + self.dt_bias)
-        if self.num_v_heads // self.num_k_heads > 1:
-            query = query.repeat_interleave(self.num_v_heads // self.num_k_heads, dim=2)
-            key = key.repeat_interleave(self.num_v_heads // self.num_k_heads, dim=2)
+        # if self.num_v_heads // self.num_k_heads > 1:
+        #     query = query.repeat_interleave(self.num_v_heads // self.num_k_heads, dim=2)
+        #     key = key.repeat_interleave(self.num_v_heads // self.num_k_heads, dim=2)
+        #NOTE: commented out since both tkernels and FLA handle GVA in-kernel, 
+        #can move interleave into torch dispatch branch
 
         if use_precomputed_states and seq_len == 1:
             # TODO(human) BEGIN: decode delta-rule dispatch on self.decode_delta_backend
@@ -552,8 +569,43 @@ class Qwen3_5GatedDeltaNet(nn.Module):
             #   "trkernels"  -> adapters.trkernels_decode_delta_rule
             # Each returns (core_attn_out, last_recurrent_state). End with:
             #   else: raise ValueError(f"unknown decode delta backend {self.decode_delta_backend!r}")
-            raise NotImplementedError("TODO(human): decode delta-rule dispatch")
-            # TODO(human) END
+            if self.decode_delta_backend == "torch":
+                if self.num_v_heads // self.num_k_heads > 1:
+                            query = query.repeat_interleave(self.num_v_heads // self.num_k_heads, dim=2)
+                            key = key.repeat_interleave(self.num_v_heads // self.num_k_heads, dim=2)
+
+                core_attn_out, last_recurrent_state = torch_recurrent_gated_delta_rule(
+                query,
+                key,
+                value,
+                g=g,
+                beta=beta,
+                initial_state=recurrent_state,
+                output_final_state=cache_params is not None,
+                use_qk_l2norm_in_kernel=True,
+                cu_seqlens=kwargs.pop("cu_seq_lens_q", None),
+                **kwargs)
+            elif self.decode_delta_backend == "fla":
+                #TODO branch on softplus and sigmoid logic for kernels that do it internally
+                core_attn_out, last_recurrent_state = adapters.fla_decode_delta_rule(query,
+                                                                                     key,
+                                                                                     value,
+                                                                                     g=g,
+                                                                                     beta=beta,
+                                                                                     initial_state=recurrent_state,
+                                                                                     output_final_state=cache_params is not None,
+                                                                                     use_qk_l2norm_in_kernel=True)
+            elif self.decode_delta_backend == "trkernels":
+                core_attn_out, last_recurrent_state = adapters.trkernels_decode_delta_rule(query,
+                                                                                     key,
+                                                                                     value,
+                                                                                     g=g,
+                                                                                     beta=beta,
+                                                                                     initial_state=recurrent_state,
+                                                                                     output_final_state=cache_params is not None,
+                                                                                     use_qk_l2norm_in_kernel=True)
+            else:
+                raise NotImplementedError("Specified decode delta rule backend not supported")
         else:
             # TODO(human) BEGIN: prefill delta-rule dispatch on self.prefill_delta_backend
             # Allowed names: "fla" | "torch" | "trkernels".
@@ -568,7 +620,45 @@ class Qwen3_5GatedDeltaNet(nn.Module):
             #   "trkernels"  -> adapters.trkernels_prefill_delta_rule
             # Each returns (core_attn_out, last_recurrent_state). End with:
             #   else: raise ValueError(f"unknown prefill delta backend {self.prefill_delta_backend!r}")
-            raise NotImplementedError("TODO(human): prefill delta-rule dispatch")
+            if self.prefill_delta_backend == torch:
+                if self.num_v_heads // self.num_k_heads > 1:
+                                            query = query.repeat_interleave(self.num_v_heads // self.num_k_heads, dim=2)
+                                            key = key.repeat_interleave(self.num_v_heads // self.num_k_heads, dim=2)
+
+                core_attn_out, last_recurrent_state = torch_chunk_gated_delta_rule(
+                query,
+                key,
+                value,
+                g=g,
+                beta=beta,
+                initial_state=recurrent_state,
+                output_final_state=cache_params is not None,
+                use_qk_l2norm_in_kernel=True,
+                cu_seqlens=kwargs.pop("cu_seq_lens_q", None),
+                **kwargs)
+            elif self.prefill_delta_backend == "fla":
+                core_attn_out, last_recurrent_state = adapters.fla_prefill_delta_rule(query,
+                                                                                    key,
+                                                                                    value,
+                                                                                    g=g,
+                                                                                    beta=beta,
+                                                                                    initial_state=recurrent_state,
+                                                                                    output_final_state=cache_params is not None,
+                                                                                    use_qk_l2norm_in_kernel=True,
+                                                                                    cu_seqlens=kwargs.pop("cu_seq_lens_q", None),
+                                                                                    **kwargs)
+            elif self.prefill_delta_backend == "trkernels":
+                core_attn_out, last_recurrent_state = adapters.trkernels_prefill_delta_rule(query,
+                                                    key,
+                                                    value,
+                                                    g=g,
+                                                    beta=beta,
+                                                    initial_state=recurrent_state,
+                                                    output_final_state=cache_params is not None,
+                                                    use_qk_l2norm_in_kernel=True,
+                                                    cu_seqlens=kwargs.pop("cu_seq_lens_q", None))
+            else:
+                raise NotImplementedError("Specified prefill delta rule backend not supported")                                     
             # TODO(human) END
 
         # Update cache
