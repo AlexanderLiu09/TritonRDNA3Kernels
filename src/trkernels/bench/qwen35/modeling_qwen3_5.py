@@ -510,7 +510,6 @@ class Qwen3_5GatedDeltaNet(nn.Module):
             
             if self.prefill_conv_backend == "torch":
                 mixed_qkv = F.silu(self.conv1d(mixed_qkv)[:, :, : mixed_qkv.shape[-1]])
-                raise NotImplementedError("TODO prefill convolution dispatch")
             elif self.prefill_conv_backend == "causal_conv1d":
                 mixed_qkv = adapters.external_prefill_convolution(mixed_qkv, 
                                                                   weight=weight,
