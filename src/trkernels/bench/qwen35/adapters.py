@@ -4,9 +4,12 @@ The vendored modeling file dispatches each of the four kernel seams
 (prefill_conv, prefill_delta, decode_conv, decode_delta) on a string attribute
 of every Qwen3_5GatedDeltaNet module. This module holds:
 
-1. Adapter shims translating the HF call contracts to FLA, Dao-AILab
-   causal-conv1d, and trkernels callables. All library imports are lazy, so an
-   unavailable backend surfaces as an ImportError at call time.
+1. Adapter shims for FLA, Dao-AILab causal-conv1d, and trkernels callables.
+   FLA and trkernels convolution adapters take and return (B, L, D), with
+   L = 1 for decode; Dao adapters take and return (B, D, L). All convolution
+   weights are (D, W), and decode caches are (B, D, W), updated in place.
+   Imports inside adapters are lazy, so an unavailable backend surfaces as
+   an ImportError at call time.
 2. The seam tables plus resolve_backends/set_backends/get_backends helpers
    used by the runner and CLI.
 """
@@ -19,7 +22,7 @@ from typing import Any
 SEAMS = ("prefill_conv", "prefill_delta", "decode_conv", "decode_delta")
 
 ALLOWED_BACKENDS = {
-    "prefill_conv": ("torch", "causal_conv1d", "trkernels"),
+    "prefill_conv": ("torch", "fla", "causal_conv1d", "trkernels"),
     "prefill_delta": ("fla", "torch", "trkernels"),
     "decode_conv": ("torch", "fla", "causal_conv1d", "trkernels"),
     "decode_delta": ("fla", "torch", "trkernels"),
@@ -103,7 +106,6 @@ def _use_silu(activation: str | None) -> bool:
     raise NotImplementedError(f"activation {activation!r} is not supported by trkernels kernels")
 
 
-#NOTE updated 
 def fla_decode_convolution(
     hidden_states: Any,
     conv_state: Any,
@@ -111,7 +113,11 @@ def fla_decode_convolution(
     bias: Any = None,
     activation: str | None = None,
 ) -> Any:
-    """Adapt HF ``(B, D, 1)`` decode input to FLA ``(B, 1, D)``."""
+    """Convolve ``(B, 1, D)`` input and return the same layout.
+
+    FLA updates ``conv_state`` of shape ``(B, D, W)`` in place. No input or
+    output layout conversion is needed.
+    """
 
     from fla.modules.convolution import causal_conv1d_update
 
@@ -134,14 +140,17 @@ def external_decode_convolution(
     bias: Any = None,
     activation: str | None = None,
 ) -> Any:
-    """Call Dao-AILab causal-conv1d decode using the native HF-compatible contract."""
+    """Convolve HF-layout ``(B, D, 1)`` input with Dao-AILab causal-conv1d.
+
+    Return ``(B, D, 1)`` and update the ``(B, D, W)`` conv_state in place.
+    The model branch owns the transposes around this adapter.
+    """
 
     from causal_conv1d import causal_conv1d_update
 
     return causal_conv1d_update(hidden_states, conv_state, weight, bias, activation)
 
 
-#NOTE:updated
 def trkernels_decode_convolution(
     hidden_states: Any,
     conv_state: Any,
@@ -149,7 +158,11 @@ def trkernels_decode_convolution(
     bias: Any = None,
     activation: str | None = None,
 ) -> Any:
-    """Adapt HF ``(B, D, 1)`` decode input to the trkernels ``(B, D)`` fused conv."""
+    """Squeeze ``(B, 1, D)`` input to ``(B, D)`` and restore the output axis.
+
+    Input, weights, and the ``(B, D, W)`` conv_state must be contiguous.
+    The cache is updated in place. Bias is unsupported.
+    """
 
     if bias is not None:
         raise NotImplementedError("Current trkernels convolution kernel does not support bias")
@@ -166,7 +179,6 @@ def trkernels_decode_convolution(
     ).unsqueeze(1)
 
 
-#NOTE: updated
 def fla_prefill_convolution(
     hidden_states: Any,
     weight: Any,
@@ -174,7 +186,7 @@ def fla_prefill_convolution(
     activation: str | None = None,
     seq_idx: Any = None,
 ) -> Any:
-    """Adapt HF ``(B, D, L)`` prefill input to FLA ``(B, L, D)``.
+    """Convolve ``(B, L, D)`` input with FLA and return the same layout.
 
     Select FLA's Triton implementation explicitly. The Qwen caller owns cache
     seeding, prepends cached context for multi-token continuation, and trims
@@ -207,7 +219,11 @@ def external_prefill_convolution(
     activation: str | None = None,
     seq_idx: Any = None,
 ) -> Any:
-    """Call Dao-AILab causal-conv1d prefill using the native HF-compatible contract."""
+    """Convolve ``(B, D, L)`` input with Dao-AILab and return the same layout.
+
+    The caller owns cache seeding and cached-context concatenation/trimming.
+    ``seq_idx`` is passed through to Dao's packed-sequence interface.
+    """
 
     from causal_conv1d import causal_conv1d_fn
 
@@ -220,17 +236,17 @@ def external_prefill_convolution(
     )
 
 
-#NOTE: updated
 def trkernels_prefill_convolution(
     hidden_states: Any,
     weight: Any,
     bias: Any = None,
     activation: str | None = None,
 ) -> Any:
-    """Adapt HF ``(B, D, L)`` prefill input to the trkernels ``(B, L, D)`` layout.
+    """Convolve contiguous ``(B, L, D)`` input and return the same layout.
 
-    The HF caller owns the conv cache (it writes the padded state before the conv
-    runs), so the kernel's cache return stays disabled.
+    No layout conversion or contiguous copy is performed. Weights must also
+    be contiguous; bias is unsupported. The caller owns cache seeding and
+    cached-context concatenation/trimming, so cache return stays disabled.
     """
 
     if bias is not None:
@@ -258,14 +274,12 @@ def fla_decode_delta_rule(
     output_final_state: bool,
     use_qk_l2norm_in_kernel: bool = False,
 ) -> tuple[Any, Any]:
-    """Call FLA's recurrence while preserving HF's normalization numerics.
+    """Call FLA's recurrence, forwarding the Q/K normalization flag unchanged.
 
-    The installed Torch fallback evaluates ``l2norm`` in the incoming bf16
-    dtype. FLA's fused normalization accumulates differently and can move the
-    fp32 recurrent state outside the repository's established ``1e-4`` state
-    tolerance. Normalize through the installed HF helper first, then ask FLA
-    to execute only the recurrent rule. This keeps backend comparisons scoped
-    to the recurrence selected by this adapter.
+    Q/K use ``(B, 1, H_K, D_K)`` and V uses ``(B, 1, H_V, D_V)``; FLA handles
+    grouped value heads. The adapter does not normalize or repeat Q/K itself.
+    For parity checks isolating the recurrence, normalize Q/K externally and
+    pass False. Native fused normalization can differ from HF's bf16 l2norm.
     """
 
     from fla.ops.gated_delta_rule import fused_recurrent_gated_delta_rule
@@ -292,7 +306,16 @@ def trkernels_decode_delta_rule(
     output_final_state: bool,
     use_qk_l2norm_in_kernel: bool = False,
 ) -> tuple[Any, Any]:
-    """Call the trkernels recurrent delta-rule kernel for one decode step."""
+    """Call the trkernels recurrent delta-rule kernel for one decode step.
+
+    Q/K use ``(B, 1, H_K, D_K)`` and V uses ``(B, 1, H_V, D_V)``. Grouped
+    value heads and optional Q/K normalization are handled by the kernel.
+    All tensor arguments must be contiguous; this adapter does not materialize
+    views produced by splitting the model's fused QKV projection.
+    """
+
+    if query.shape[0] != 1 or query.shape[-1] != 1:
+        raise NotImplementedError("trkernels decode delta rule adapter only supports B/T = 1 due to torch.split non-contiguity")
 
     from trkernels.kernels.deltanet.delta_net_recurrent import delta_net_recurrent
 

@@ -385,10 +385,10 @@ class Qwen3_5GatedDeltaNet(nn.Module):
         self.out_proj = nn.Linear(self.value_dim, self.hidden_size, bias=False)
 
         # Backend selection, dispatched explicitly in forward. Set at runtime on every
-        # linear-attention layer via adapters.set_backends(model, ...); defaults
-        # reproduce the stock HF resolution on this machine (torch conv prefill,
-        # FLA chunked prefill, torch conv decode, FLA fused recurrent decode).
-        self.prefill_conv_backend = "torch"  # torch | causal_conv1d | trkernels
+        # linear-attention layer via adapters.set_backends(model, ...). These
+        # defaults retain the historical harness policy: Torch convolution and
+        # FLA delta rule. Audited stock HF (Baseline A) uses Dao convolution.
+        self.prefill_conv_backend = "torch"  # torch | fla | causal_conv1d | trkernels
         self.prefill_delta_backend = "fla"  # fla | torch | trkernels
         self.decode_conv_backend = "torch"  # torch | fla | causal_conv1d | trkernels
         self.decode_delta_backend = "fla"  # fla | torch | trkernels
@@ -434,25 +434,12 @@ class Qwen3_5GatedDeltaNet(nn.Module):
 
         weight, bias = self.conv1d.weight.squeeze(1), self.conv1d.bias
         if use_precomputed_states and seq_len == 1:
-            # Single-token cached decode: the per-step kernel must update conv_state IN PLACE.
-            #
-            # TODO(human) BEGIN: decode convolution dispatch on self.decode_conv_backend
-            # Allowed names: "torch" | "fla" | "causal_conv1d" | "trkernels".
-            # Tensors at this point:
-            #   mixed_qkv:  (batch, conv_dim, 1) bf16
-            #   conv_state: (batch, conv_dim, kernel_size) bf16; must keep the same data_ptr
-            #   weight:     self.conv1d.weight.squeeze(1) -> (conv_dim, kernel_size)
-            #   bias:       self.conv1d.bias (None for Qwen3.5); activation: self.activation ("silu")
-            # Callables, all with signature (hidden_states, conv_state, weight, bias, activation),
-            # each returning the convolved (batch, conv_dim, 1) tensor:
-            #   "torch"          -> torch_causal_conv1d_update (module-local, above)
-            #   "fla"            -> adapters.fla_decode_convolution
-            #   "causal_conv1d"  -> adapters.external_decode_convolution
-            #   "trkernels"      -> adapters.trkernels_decode_convolution
-            # Assign the result to mixed_qkv, and end with:
-            #   else: raise ValueError(f"unknown decode conv backend {self.decode_conv_backend!r}")
+            # Single-token decode enters and leaves with mixed_qkv (B, 1, D).
+            # FLA/trkernels adapters use that layout; Torch/Dao use (B, D, 1),
+            # with transposes owned by their branches. Every backend updates
+            # conv_state (B, D, W) in place. Weights are (D, W); bias is None.
             if self.decode_conv_backend == "torch":
-                #transpose to convert to input shape, tranpose again to match output shape
+                # Torch/Dao use channel-first input and output.
                 mixed_qkv = mixed_qkv.transpose(1, 2)
                 mixed_qkv = torch_causal_conv1d_update(hidden_states=mixed_qkv,
                                                        conv_state=conv_state,
@@ -467,7 +454,7 @@ class Qwen3_5GatedDeltaNet(nn.Module):
                                                             bias=bias,
                                                             activation=self.activation)
             elif self.decode_conv_backend == "causal_conv1d":
-                #transpose to convert to input shape, tranpose again to match output shape
+                # Torch/Dao use channel-first input and output.
                 mixed_qkv = mixed_qkv.transpose(1, 2)
                 mixed_qkv = adapters.external_decode_convolution(hidden_states=mixed_qkv,
                                                                  conv_state=conv_state,
@@ -482,14 +469,13 @@ class Qwen3_5GatedDeltaNet(nn.Module):
                                                                   bias=bias,
                                                                   activation=self.activation)
             else:
-                raise NotImplemented("Specified decode convolution backend not suppported")
-            # TODO(human) END
+                raise NotImplementedError("Specified decode convolution backend not suppported")
         else:
-            #NOTE: mixed_qkv comes in as (B, T, HD)
+            # Prefill enters and leaves with mixed_qkv (B, L, D).
             # Multi-token forward (prefill, or chunked-tokens decode when the cache has prior state).
             if self.prefill_conv_backend == "torch" or self.prefill_conv_backend == "causal_conv1d":
                 mixed_qkv = mixed_qkv.transpose(1, 2)
-                #NOTE: mixed_qkv (B, HD, T)
+                # Torch/Dao convolution and cache preparation use (B, D, L).
                 if use_precomputed_states:
                     # Cached chunked-tokens decode: prepend the cached conv context so the causal conv
                     # sees the correct left-context rather than zero-padding. Dropped from the output
@@ -503,13 +489,14 @@ class Qwen3_5GatedDeltaNet(nn.Module):
                 if use_precomputed_states:
                     mixed_qkv = torch.cat([conv_state.transpose(1, 2), mixed_qkv], dim=1)
                 if cache_params is not None:
-                    new_conv_state = F.pad(mixed_qkv, (0, 0, self.conv_kernel_size - mixed_qkv.shape[-1], 0))
+                    new_conv_state = F.pad(mixed_qkv, (0, 0, self.conv_kernel_size - mixed_qkv.shape[1], 0))
                     cache_params.update_conv_state(new_conv_state.transpose(1, 2), self.layer_idx)
 
 
             
             if self.prefill_conv_backend == "torch":
                 mixed_qkv = F.silu(self.conv1d(mixed_qkv)[:, :, : mixed_qkv.shape[-1]])
+                mixed_qkv = mixed_qkv.transpose(1, 2)
             elif self.prefill_conv_backend == "causal_conv1d":
                 mixed_qkv = adapters.external_prefill_convolution(mixed_qkv, 
                                                                   weight=weight,
@@ -531,9 +518,9 @@ class Qwen3_5GatedDeltaNet(nn.Module):
             else:
                 raise NotImplementedError("Specified prefill convolution backend not supported")
             if use_precomputed_states:
-                mixed_qkv = mixed_qkv[:, :, -seq_len:]
+                mixed_qkv = mixed_qkv[:, -seq_len:, :]
 
-        #mixed_qkv = mixed_qkv.transpose(1, 2)
+        # Every convolution branch has restored (B, seq_len, D) here.
         query, key, value = torch.split(
             mixed_qkv,
             [
@@ -551,29 +538,15 @@ class Qwen3_5GatedDeltaNet(nn.Module):
         beta = b.sigmoid()
         # If the model is loaded in fp16, without the .float() here, A might be -inf
         g = -self.A_log.float().exp() * F.softplus(a.float() + self.dt_bias)
-        # if self.num_v_heads // self.num_k_heads > 1:
-        #     query = query.repeat_interleave(self.num_v_heads // self.num_k_heads, dim=2)
-        #     key = key.repeat_interleave(self.num_v_heads // self.num_k_heads, dim=2)
-        #NOTE: commented out since both tkernels and FLA handle GVA in-kernel, 
-        #can move interleave into torch dispatch branch
+        # FLA/trkernels handle grouped value heads directly. Only the Torch
+        # branches repeat Q/K from num_k_heads to num_v_heads.
 
         if use_precomputed_states and seq_len == 1:
-            # TODO(human) BEGIN: decode delta-rule dispatch on self.decode_delta_backend
-            # Allowed names: "fla" | "torch" | "trkernels".
-            # Tensors at this point (bf16 unless noted):
-            #   query/key:       (batch, 1, num_v_heads, head_k_dim)  (already repeat_interleaved)
-            #   value:           (batch, 1, num_v_heads, head_v_dim)
-            #   g:               (batch, 1, num_v_heads) fp32
-            #   beta:            (batch, 1, num_v_heads) bf16
-            #   recurrent_state: (batch, num_v_heads, head_k_dim, head_v_dim) fp32
-            # Call with positional (query, key, value) and keyword args g=g, beta=beta,
-            # initial_state=recurrent_state, output_final_state=cache_params is not None,
-            # use_qk_l2norm_in_kernel=True:
-            #   "fla"        -> adapters.fla_decode_delta_rule
-            #   "torch"      -> torch_recurrent_gated_delta_rule (module-local, above)
-            #   "trkernels"  -> adapters.trkernels_decode_delta_rule
-            # Each returns (core_attn_out, last_recurrent_state). End with:
-            #   else: raise ValueError(f"unknown decode delta backend {self.decode_delta_backend!r}")
+            # Q/K: (B, 1, num_k_heads, head_k_dim); V: (B, 1, num_v_heads,
+            # head_v_dim). g is fp32 and beta uses the projection dtype.
+            # The fp32 recurrent state is (B, num_v_heads, head_k_dim, head_v_dim).
+            # Every backend returns output in V's layout plus the final state.
+            # Q/K normalization is requested inside the selected implementation.
             if self.decode_delta_backend == "torch":
                 if self.num_v_heads // self.num_k_heads > 1:
                             query = query.repeat_interleave(self.num_v_heads // self.num_k_heads, dim=2)
@@ -587,9 +560,7 @@ class Qwen3_5GatedDeltaNet(nn.Module):
                 beta=beta,
                 initial_state=recurrent_state,
                 output_final_state=cache_params is not None,
-                use_qk_l2norm_in_kernel=True,
-                cu_seqlens=kwargs.pop("cu_seq_lens_q", None),
-                **kwargs)
+                use_qk_l2norm_in_kernel=True)
             elif self.decode_delta_backend == "fla":
                 #TODO branch on softplus and sigmoid logic for kernels that do it internally
                 core_attn_out, last_recurrent_state = adapters.fla_decode_delta_rule(query,
@@ -612,20 +583,11 @@ class Qwen3_5GatedDeltaNet(nn.Module):
             else:
                 raise NotImplementedError("Specified decode delta rule backend not supported")
         else:
-            # TODO(human) BEGIN: prefill delta-rule dispatch on self.prefill_delta_backend
-            # Allowed names: "fla" | "torch" | "trkernels".
-            # Same tensor contracts as the decode region but with seq_len >= 1, and
-            # initial_state=recurrent_state if use_precomputed_states else None.
-            # Keyword args: g=g, beta=beta, initial_state=..., output_final_state=cache_params
-            # is not None, use_qk_l2norm_in_kernel=True, plus the packed-sequence passthrough
-            # cu_seqlens=kwargs.get("cu_seq_lens_q") (accepted by all three: "fla" consumes it,
-            # "torch" swallows it via **kwargs, "trkernels" raises unless it is None):
-            #   "fla"        -> adapters.fla_prefill_delta_rule
-            #   "torch"      -> torch_chunk_gated_delta_rule (module-local, above)
-            #   "trkernels"  -> adapters.trkernels_prefill_delta_rule
-            # Each returns (core_attn_out, last_recurrent_state). End with:
-            #   else: raise ValueError(f"unknown prefill delta backend {self.prefill_delta_backend!r}")
-            if self.prefill_delta_backend == torch:
+            # Same head layouts as decode, with seq_len tokens. Fresh prefill
+            # starts from None; cached continuation receives recurrent_state.
+            # FLA consumes cu_seqlens; trkernels rejects non-None values. The
+            # Torch fallback accepts the keyword but does not implement packing.
+            if self.prefill_delta_backend == "torch":
                 if self.num_v_heads // self.num_k_heads > 1:
                                             query = query.repeat_interleave(self.num_v_heads // self.num_k_heads, dim=2)
                                             key = key.repeat_interleave(self.num_v_heads // self.num_k_heads, dim=2)
@@ -636,7 +598,7 @@ class Qwen3_5GatedDeltaNet(nn.Module):
                 value,
                 g=g,
                 beta=beta,
-                initial_state=recurrent_state,
+                initial_state=recurrent_state if use_precomputed_states else None,
                 output_final_state=cache_params is not None,
                 use_qk_l2norm_in_kernel=True,
                 cu_seqlens=kwargs.pop("cu_seq_lens_q", None),
@@ -647,7 +609,7 @@ class Qwen3_5GatedDeltaNet(nn.Module):
                                                                                     value,
                                                                                     g=g,
                                                                                     beta=beta,
-                                                                                    initial_state=recurrent_state,
+                                                                                    initial_state=recurrent_state if use_precomputed_states else None,
                                                                                     output_final_state=cache_params is not None,
                                                                                     use_qk_l2norm_in_kernel=True,
                                                                                     cu_seqlens=kwargs.pop("cu_seq_lens_q", None),
@@ -658,13 +620,12 @@ class Qwen3_5GatedDeltaNet(nn.Module):
                                                     value,
                                                     g=g,
                                                     beta=beta,
-                                                    initial_state=recurrent_state,
+                                                    initial_state=recurrent_state if use_precomputed_states else None,
                                                     output_final_state=cache_params is not None,
                                                     use_qk_l2norm_in_kernel=True,
                                                     cu_seqlens=kwargs.pop("cu_seq_lens_q", None))
             else:
                 raise NotImplementedError("Specified prefill delta rule backend not supported")                                     
-            # TODO(human) END
 
         # Update cache
         if cache_params is not None:

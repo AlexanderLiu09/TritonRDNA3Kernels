@@ -1,8 +1,10 @@
 """ROCm contract tests for the Qwen3.5 backend adapter shims.
 
-Ported from the pre-vendoring harness tests: the torch reference callables now
-come from the vendored modeling file, and the trkernels adapters are covered
-first-class instead of through extension hooks.
+FLA/trkernels convolution adapters use (B, L, D); Dao uses (B, D, L).
+Convolution oracles use channel-first Torch ops, then return sequence-first
+outputs for comparison. Decode tests check in-place (B, D, W) cache updates.
+Delta-rule tests use contiguous inputs to isolate numerical parity; they do
+not validate the model's split-view handoff to trkernels decode.
 """
 
 from __future__ import annotations
@@ -50,15 +52,16 @@ def _relative_error(actual, expected):
     )
 
 
-def _conv_inputs(dtype=torch.bfloat16, channels=64):
+def _conv_inputs(dtype=torch.bfloat16, channels=64, batch=1):
     torch.manual_seed(4)
-    hidden = torch.randn(1, channels, 1, device="cuda", dtype=dtype)
-    state = torch.randn(1, channels, 4, device="cuda", dtype=dtype)
+    hidden = torch.randn(batch, 1, channels, device="cuda", dtype=dtype)
+    state = torch.randn(batch, channels, 4, device="cuda", dtype=dtype)
     weight = torch.randn(channels, 4, device="cuda", dtype=dtype)
     return hidden, state, weight
 
 
 @requires_gpu
+@pytest.mark.parametrize("batch", [1, 2])
 @pytest.mark.parametrize(
     "adapter",
     [
@@ -67,52 +70,66 @@ def _conv_inputs(dtype=torch.bfloat16, channels=64):
         pytest.param(trkernels_decode_convolution, id="trkernels"),
     ],
 )
-def test_decode_convolution_contract_and_cache_parity(adapter):
-    hidden, initial_state, weight = _conv_inputs()
+def test_decode_convolution_contract_and_cache_parity(adapter, batch):
+    hidden, initial_state, weight = _conv_inputs(batch=batch)
     reference_state = initial_state.clone()
     candidate_state = initial_state.clone()
     candidate_pointer = candidate_state.data_ptr()
 
-    reference = torch_causal_conv1d_update(hidden, reference_state, weight, None, "silu")
-    output = adapter(hidden, candidate_state, weight, None, "silu")
+    reference = torch_causal_conv1d_update(
+        hidden.transpose(1, 2), reference_state, weight, None, "silu"
+    ).transpose(1, 2)
+    adapter_input = hidden.transpose(1, 2) if adapter is external_decode_convolution else hidden
+    output = adapter(adapter_input, candidate_state, weight, None, "silu")
     torch.cuda.synchronize()
 
-    assert output.shape == hidden.shape
+    assert output.shape == adapter_input.shape
+    if adapter is external_decode_convolution:
+        output = output.transpose(1, 2)
     assert output.dtype == hidden.dtype
     assert candidate_state.data_ptr() == candidate_pointer
     assert torch.equal(candidate_state, reference_state)
     assert _relative_error(output, reference) < BF16_REL_TOL
 
 
-def _prefill_conv_inputs(dtype=torch.bfloat16, channels=64, seq_len=16):
+def _prefill_conv_inputs(dtype=torch.bfloat16, channels=64, seq_len=16, batch=1):
     torch.manual_seed(5)
-    hidden = torch.randn(1, channels, seq_len, device="cuda", dtype=dtype)
+    hidden = torch.randn(batch, seq_len, channels, device="cuda", dtype=dtype)
     weight = torch.randn(channels, 4, device="cuda", dtype=dtype)
     return hidden, weight
 
 
-def _torch_prefill_reference(hidden, weight):
+def _torch_prefill_reference(hidden, weight, bias=None, activation="silu"):
+    """Independent depthwise-convolution oracle with (B, L, D) input/output."""
     kernel_size = weight.shape[-1]
-    padded = F.pad(hidden, (kernel_size - 1, 0))
-    out = F.conv1d(padded, weight.unsqueeze(1), None, groups=hidden.shape[1])
-    return F.silu(out)
+    padded = F.pad(hidden.transpose(1, 2), (kernel_size - 1, 0))
+    out = F.conv1d(padded, weight.unsqueeze(1), bias, groups=hidden.shape[-1])
+    if activation is not None:
+        out = F.silu(out)
+    return out.transpose(1, 2)
 
 
 @requires_gpu
+@pytest.mark.parametrize("batch", [1, 2])
+@pytest.mark.parametrize("seq_len", [1, 3, 16, 65])
 @pytest.mark.parametrize(
     "adapter",
     [
+        pytest.param(fla_prefill_convolution, id="fla"),
         pytest.param(external_prefill_convolution, id="causal_conv1d", marks=requires_causal_conv1d),
         pytest.param(trkernels_prefill_convolution, id="trkernels"),
     ],
 )
-def test_prefill_convolution_matches_torch_reference(adapter):
-    hidden, weight = _prefill_conv_inputs()
+def test_prefill_convolution_matches_torch_reference(adapter, batch, seq_len):
+    hidden, weight = _prefill_conv_inputs(batch=batch, seq_len=seq_len)
     reference = _torch_prefill_reference(hidden, weight)
-    output = adapter(hidden, weight, None, "silu")
+    adapter_input = hidden.transpose(1, 2) if adapter is external_prefill_convolution else hidden
+    output = adapter(adapter_input, weight, None, "silu")
     torch.cuda.synchronize()
 
-    assert output.shape == hidden.shape
+    assert output.shape == adapter_input.shape
+    if adapter is external_prefill_convolution:
+        output = output.transpose(1, 2)
     assert output.dtype == hidden.dtype
     assert _relative_error(output, reference) < BF16_REL_TOL
 
@@ -123,13 +140,11 @@ def test_prefill_convolution_matches_torch_reference(adapter):
 @pytest.mark.parametrize("with_bias", [False, True])
 def test_fla_prefill_convolution_parity(seq_len, activation, with_bias):
     torch.manual_seed(5)
-    # Qwen's projection followed by transpose produces this strided layout.
-    hidden = torch.randn(2, seq_len, 64, device="cuda", dtype=torch.bfloat16).transpose(1, 2)
+    # FLA now receives the sequence-first projection directly.
+    hidden = torch.randn(2, seq_len, 64, device="cuda", dtype=torch.bfloat16)
     weight = torch.randn(64, 4, device="cuda", dtype=hidden.dtype)
     bias = torch.randn(64, device="cuda", dtype=hidden.dtype) if with_bias else None
-    reference = F.conv1d(F.pad(hidden, (3, 0)), weight.unsqueeze(1), bias, groups=64)
-    if activation is not None:
-        reference = F.silu(reference)
+    reference = _torch_prefill_reference(hidden, weight, bias, activation)
 
     output = fla_prefill_convolution(hidden, weight, bias, activation)
     assert output.shape == hidden.shape
@@ -138,14 +153,58 @@ def test_fla_prefill_convolution_parity(seq_len, activation, with_bias):
 
 
 @requires_gpu
-def test_fla_prefill_convolution_cached_continuation():
-    hidden, weight = _prefill_conv_inputs(seq_len=19)
+@pytest.mark.parametrize("prefix_len", [1, 16])
+@pytest.mark.parametrize(
+    "adapter",
+    [
+        pytest.param(fla_prefill_convolution, id="fla"),
+        pytest.param(external_prefill_convolution, id="causal_conv1d", marks=requires_causal_conv1d),
+        pytest.param(trkernels_prefill_convolution, id="trkernels"),
+    ],
+)
+def test_prefill_convolution_cached_continuation(adapter, prefix_len):
+    """Prepending channel-first cache context must reproduce a full prefill."""
+    hidden, weight = _prefill_conv_inputs(seq_len=prefix_len + 3, batch=2)
     reference = _torch_prefill_reference(hidden, weight)
-    prefix = hidden[:, :, :16]
-    state = F.pad(prefix, (4 - prefix.shape[-1], 0))
-    continuation = torch.cat([state, hidden[:, :, 16:]], dim=-1)
-    output = fla_prefill_convolution(continuation, weight, activation="silu")[:, :, -3:]
-    assert _relative_error(output, reference[:, :, -3:]) < BF16_REL_TOL
+    state = F.pad(hidden[:, :prefix_len, :].transpose(1, 2), (4 - prefix_len, 0)).contiguous()
+    continuation = torch.cat([state.transpose(1, 2), hidden[:, prefix_len:, :]], dim=1)
+    adapter_input = continuation.transpose(1, 2) if adapter is external_prefill_convolution else continuation
+    output = adapter(adapter_input, weight, activation="silu")
+    if adapter is external_prefill_convolution:
+        output = output.transpose(1, 2)
+    output = output[:, -3:, :]
+    assert output.shape == hidden[:, prefix_len:, :].shape
+    assert _relative_error(output, reference[:, prefix_len:, :]) < BF16_REL_TOL
+
+
+@requires_gpu
+@pytest.mark.parametrize("prefix_len", [1, 16])
+@pytest.mark.parametrize(
+    "adapter",
+    [
+        pytest.param(fla_decode_convolution, id="fla"),
+        pytest.param(external_decode_convolution, id="causal_conv1d", marks=requires_causal_conv1d),
+        pytest.param(trkernels_decode_convolution, id="trkernels"),
+    ],
+)
+def test_decode_convolution_from_prefill_cache(adapter, prefix_len):
+    """Two decode steps from a Qwen-style prefill cache match full convolution."""
+    hidden, weight = _prefill_conv_inputs(seq_len=prefix_len + 2, batch=2)
+    reference = _torch_prefill_reference(hidden, weight)
+    state = F.pad(hidden[:, :prefix_len, :].transpose(1, 2), (4 - prefix_len, 0)).contiguous()
+    state_pointer = state.data_ptr()
+    for index in range(prefix_len, prefix_len + 2):
+        # A fresh one-token projection is contiguous across the batch.
+        token = hidden[:, index:index + 1, :].contiguous()
+        adapter_input = token.transpose(1, 2) if adapter is external_decode_convolution else token
+        output = adapter(adapter_input, state, weight, activation="silu")
+        if adapter is external_decode_convolution:
+            output = output.transpose(1, 2)
+        expected_state = F.pad(hidden[:, :index + 1, :].transpose(1, 2), (4 - (index + 1), 0))
+        assert state.data_ptr() == state_pointer
+        assert torch.equal(state, expected_state)
+        assert output.shape == token.shape
+        assert _relative_error(output, reference[:, index:index + 1, :]) < BF16_REL_TOL
 
 
 def test_fla_prefill_convolution_rejects_seq_idx():
