@@ -425,7 +425,6 @@ class Qwen3_5GatedDeltaNet(nn.Module):
             recurrent_state = cache_params.layers[self.layer_idx].recurrent_states[0]
 
         mixed_qkv = self.in_proj_qkv(hidden_states)
-        mixed_qkv = mixed_qkv.transpose(1, 2)
 
         z = self.in_proj_z(hidden_states)
         z = z.reshape(batch_size, seq_len, -1, self.head_v_dim)
@@ -453,11 +452,14 @@ class Qwen3_5GatedDeltaNet(nn.Module):
             # Assign the result to mixed_qkv, and end with:
             #   else: raise ValueError(f"unknown decode conv backend {self.decode_conv_backend!r}")
             if self.decode_conv_backend == "torch":
+                #transpose to convert to input shape, tranpose again to match output shape
+                mixed_qkv = mixed_qkv.transpose(1, 2)
                 mixed_qkv = torch_causal_conv1d_update(hidden_states=mixed_qkv,
                                                        conv_state=conv_state,
                                                        weight=weight,
                                                        bias=bias,
                                                        activation=self.activation)
+                mixed_qkv = mixed_qkv.transpose(1, 2)
             elif self.decode_conv_backend == "fla":
                 mixed_qkv = adapters.fla_decode_convolution(hidden_states=mixed_qkv,
                                                             conv_state=conv_state,
@@ -465,11 +467,14 @@ class Qwen3_5GatedDeltaNet(nn.Module):
                                                             bias=bias,
                                                             activation=self.activation)
             elif self.decode_conv_backend == "causal_conv1d":
+                #transpose to convert to input shape, tranpose again to match output shape
+                mixed_qkv = mixed_qkv.transpose(1, 2)
                 mixed_qkv = adapters.external_decode_convolution(hidden_states=mixed_qkv,
                                                                  conv_state=conv_state,
                                                                  weight=weight,
                                                                  bias=bias,
                                                                  activation=self.activation)
+                mixed_qkv = mixed_qkv.transpose(1, 2)
             elif self.decode_conv_backend == "trkernels":
                 mixed_qkv = adapters.trkernels_decode_convolution(hidden_states=mixed_qkv,
                                                                   conv_state=conv_state,
@@ -480,36 +485,31 @@ class Qwen3_5GatedDeltaNet(nn.Module):
                 raise NotImplemented("Specified decode convolution backend not suppported")
             # TODO(human) END
         else:
+            #NOTE: mixed_qkv comes in as (B, T, HD)
             # Multi-token forward (prefill, or chunked-tokens decode when the cache has prior state).
-            if use_precomputed_states:
-                # Cached chunked-tokens decode: prepend the cached conv context so the causal conv
-                # sees the correct left-context rather than zero-padding. Dropped from the output
-                # at the end of this branch.
-                mixed_qkv = torch.cat([conv_state, mixed_qkv], dim=-1)
-            if cache_params is not None:
-                new_conv_state = F.pad(mixed_qkv, (self.conv_kernel_size - mixed_qkv.shape[-1], 0))
-                cache_params.update_conv_state(new_conv_state, self.layer_idx)
-            # TODO(human) BEGIN: prefill convolution dispatch on self.prefill_conv_backend
-            # Allowed names: "torch" | "causal_conv1d" | "trkernels".
-            # Tensors at this point:
-            #   mixed_qkv: (batch, conv_dim, conv_len) bf16, where conv_len == seq_len, or
-            #              seq_len + kernel_size when use_precomputed_states prepended the
-            #              cached conv context (the [:, :, -seq_len:] trim below drops the
-            #              warmup outputs, so every backend just convolves the full input).
-            # The op is a depthwise causal conv with kernel_size taps producing conv_len outputs:
-            #   "torch"          -> F.silu(self.conv1d(mixed_qkv)[:, :, : mixed_qkv.shape[-1]])
-            #                       (nn.Conv1d left-pads by kernel_size - 1; the slice trims the
-            #                       right-side overhang)
-            #   "causal_conv1d"  -> adapters.external_prefill_convolution(
-            #                           mixed_qkv, self.conv1d.weight.squeeze(1), self.conv1d.bias,
-            #                           self.activation, kwargs.get("seq_idx"))
-            #   "trkernels"      -> adapters.trkernels_prefill_convolution(
-            #                           mixed_qkv, self.conv1d.weight.squeeze(1), self.conv1d.bias,
-            #                           self.activation)
-            # Assign the result to mixed_qkv, and end with:
-            #   else: raise ValueError(f"unknown prefill conv backend {self.prefill_conv_backend!r}")
-            #NOTE Q kwargs seq idx and lack thereof for trkernels
+            if self.prefill_conv_backend == "torch" or self.prefill_conv_backend == "causal_conv1d":
+                mixed_qkv = mixed_qkv.transpose(1, 2)
+                #NOTE: mixed_qkv (B, HD, T)
+                if use_precomputed_states:
+                    # Cached chunked-tokens decode: prepend the cached conv context so the causal conv
+                    # sees the correct left-context rather than zero-padding. Dropped from the output
+                    # at the end of this branch.
+                    mixed_qkv = torch.cat([conv_state, mixed_qkv], dim=-1)
+                if cache_params is not None:
+                    new_conv_state = F.pad(mixed_qkv, (self.conv_kernel_size - mixed_qkv.shape[-1], 0))
+                    cache_params.update_conv_state(new_conv_state, self.layer_idx)
+
+            else:
+                if use_precomputed_states:
+                    mixed_qkv = torch.cat([conv_state.transpose(1, 2), mixed_qkv], dim=1)
+                if cache_params is not None:
+                    new_conv_state = F.pad(mixed_qkv, (0, 0, self.conv_kernel_size - mixed_qkv.shape[-1], 0))
+                    cache_params.update_conv_state(new_conv_state.transpose(1, 2), self.layer_idx)
+
+
+            
             if self.prefill_conv_backend == "torch":
+                mixed_qkv = F.silu(self.conv1d(mixed_qkv)[:, :, : mixed_qkv.shape[-1]])
                 raise NotImplementedError("TODO prefill convolution dispatch")
             elif self.prefill_conv_backend == "causal_conv1d":
                 mixed_qkv = adapters.external_prefill_convolution(mixed_qkv, 
@@ -517,6 +517,13 @@ class Qwen3_5GatedDeltaNet(nn.Module):
                                                                   bias=bias,
                                                                   activation=self.activation,
                                                                   seq_idx=kwargs.get("seq_idx"))
+                mixed_qkv = mixed_qkv.transpose(1, 2)
+            elif self.prefill_conv_backend == "fla":
+                mixed_qkv = adapters.fla_prefill_convolution(mixed_qkv,
+                                                             weight=weight,
+                                                             bias=bias,
+                                                             activation=self.activation,
+                                                             seq_idx=kwargs.get("seq_idx"))
             elif self.prefill_conv_backend == "trkernels":
                 mixed_qkv = adapters.trkernels_prefill_convolution(mixed_qkv,
                                                                    weight=weight,
@@ -524,11 +531,10 @@ class Qwen3_5GatedDeltaNet(nn.Module):
                                                                    activation=self.activation)
             else:
                 raise NotImplementedError("Specified prefill convolution backend not supported")
-            # TODO FLA prefill
             if use_precomputed_states:
                 mixed_qkv = mixed_qkv[:, :, -seq_len:]
 
-        mixed_qkv = mixed_qkv.transpose(1, 2)
+        #mixed_qkv = mixed_qkv.transpose(1, 2)
         query, key, value = torch.split(
             mixed_qkv,
             [

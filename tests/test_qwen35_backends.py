@@ -18,6 +18,7 @@ from trkernels.bench.qwen35.adapters import (
     external_prefill_convolution,
     fla_decode_convolution,
     fla_decode_delta_rule,
+    fla_prefill_convolution,
     trkernels_decode_convolution,
     trkernels_decode_delta_rule,
     trkernels_prefill_convolution,
@@ -114,6 +115,42 @@ def test_prefill_convolution_matches_torch_reference(adapter):
     assert output.shape == hidden.shape
     assert output.dtype == hidden.dtype
     assert _relative_error(output, reference) < BF16_REL_TOL
+
+
+@requires_gpu
+@pytest.mark.parametrize("seq_len", [1, 3, 16, 65])
+@pytest.mark.parametrize("activation", [None, "silu", "swish"])
+@pytest.mark.parametrize("with_bias", [False, True])
+def test_fla_prefill_convolution_parity(seq_len, activation, with_bias):
+    torch.manual_seed(5)
+    # Qwen's projection followed by transpose produces this strided layout.
+    hidden = torch.randn(2, seq_len, 64, device="cuda", dtype=torch.bfloat16).transpose(1, 2)
+    weight = torch.randn(64, 4, device="cuda", dtype=hidden.dtype)
+    bias = torch.randn(64, device="cuda", dtype=hidden.dtype) if with_bias else None
+    reference = F.conv1d(F.pad(hidden, (3, 0)), weight.unsqueeze(1), bias, groups=64)
+    if activation is not None:
+        reference = F.silu(reference)
+
+    output = fla_prefill_convolution(hidden, weight, bias, activation)
+    assert output.shape == hidden.shape
+    assert output.dtype == hidden.dtype
+    assert _relative_error(output, reference) < BF16_REL_TOL
+
+
+@requires_gpu
+def test_fla_prefill_convolution_cached_continuation():
+    hidden, weight = _prefill_conv_inputs(seq_len=19)
+    reference = _torch_prefill_reference(hidden, weight)
+    prefix = hidden[:, :, :16]
+    state = F.pad(prefix, (4 - prefix.shape[-1], 0))
+    continuation = torch.cat([state, hidden[:, :, 16:]], dim=-1)
+    output = fla_prefill_convolution(continuation, weight, activation="silu")[:, :, -3:]
+    assert _relative_error(output, reference[:, :, -3:]) < BF16_REL_TOL
+
+
+def test_fla_prefill_convolution_rejects_seq_idx():
+    with pytest.raises(NotImplementedError, match="seq_idx"):
+        fla_prefill_convolution(None, None, seq_idx=object())
 
 
 def _delta_inputs(dtype=torch.bfloat16, seq_len=1):

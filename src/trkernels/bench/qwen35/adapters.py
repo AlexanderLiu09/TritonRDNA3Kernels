@@ -103,6 +103,7 @@ def _use_silu(activation: str | None) -> bool:
     raise NotImplementedError(f"activation {activation!r} is not supported by trkernels kernels")
 
 
+#NOTE updated 
 def fla_decode_convolution(
     hidden_states: Any,
     conv_state: Any,
@@ -114,7 +115,7 @@ def fla_decode_convolution(
 
     from fla.modules.convolution import causal_conv1d_update
 
-    fla_input = hidden_states.transpose(1, 2)
+    fla_input = hidden_states
     result = causal_conv1d_update(
         x=fla_input,
         cache=conv_state,
@@ -123,7 +124,7 @@ def fla_decode_convolution(
         activation=activation,
     )
     output = result[0] if isinstance(result, tuple) else result
-    return output.transpose(1, 2)
+    return output
 
 
 def external_decode_convolution(
@@ -140,6 +141,7 @@ def external_decode_convolution(
     return causal_conv1d_update(hidden_states, conv_state, weight, bias, activation)
 
 
+#NOTE:updated
 def trkernels_decode_convolution(
     hidden_states: Any,
     conv_state: Any,
@@ -155,13 +157,47 @@ def trkernels_decode_convolution(
     from trkernels.kernels.deltanet.delta_net_fused_conv import causal_conv_decode
 
     return causal_conv_decode(
-        qkv_in=hidden_states.squeeze(-1),
+        qkv_in=hidden_states.squeeze(1),
         weight=weight,
         cache_in=conv_state,
         cache_out=conv_state,
         USE_SILU=_use_silu(activation),
         return_cache=False,
-    ).view(hidden_states.shape)
+    ).unsqueeze(1)
+
+
+#NOTE: updated
+def fla_prefill_convolution(
+    hidden_states: Any,
+    weight: Any,
+    bias: Any = None,
+    activation: str | None = None,
+    seq_idx: Any = None,
+) -> Any:
+    """Adapt HF ``(B, D, L)`` prefill input to FLA ``(B, L, D)``.
+
+    Select FLA's Triton implementation explicitly. The Qwen caller owns cache
+    seeding, prepends cached context for multi-token continuation, and trims
+    those context outputs afterward, so no FLA state is needed here.
+
+    Packed sequences expressed as HF ``seq_idx`` are unsupported: FLA's
+    Triton path needs ``cu_seqlens`` instead and would silently ignore seq_idx.
+    """
+
+    if seq_idx is not None:
+        raise NotImplementedError("FLA prefill convolution adapter does not support seq_idx")
+
+    from fla.modules.convolution import causal_conv1d
+
+    output, _ = causal_conv1d(
+        x=hidden_states,
+        weight=weight,
+        bias=bias,
+        activation=activation,
+        backend="triton",
+        output_final_state=False,
+    )
+    return output
 
 
 def external_prefill_convolution(
@@ -184,6 +220,7 @@ def external_prefill_convolution(
     )
 
 
+#NOTE: updated
 def trkernels_prefill_convolution(
     hidden_states: Any,
     weight: Any,
@@ -201,14 +238,14 @@ def trkernels_prefill_convolution(
 
     from trkernels.kernels.deltanet.delta_net_fused_conv import causal_conv_prefill
 
-    qkv_in = hidden_states.transpose(1, 2).contiguous()
+    qkv_in = hidden_states
     output = causal_conv_prefill(
         qkv_in=qkv_in,
         weight=weight,
         USE_SILU=_use_silu(activation),
         return_cache=False,
     )
-    return output.transpose(1, 2)
+    return output
 
 
 def fla_decode_delta_rule(
@@ -327,6 +364,7 @@ __all__ = [
     "external_prefill_convolution",
     "fla_decode_convolution",
     "fla_decode_delta_rule",
+    "fla_prefill_convolution",
     "fla_prefill_delta_rule",
     "get_backends",
     "resolve_backends",
