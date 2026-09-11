@@ -314,7 +314,7 @@ def trkernels_decode_delta_rule(
     views produced by splitting the model's fused QKV projection.
     """
 
-    if query.shape[0] != 1 or query.shape[-1] != 1:
+    if query.shape[0] != 1 or query.shape[1] != 1:
         raise NotImplementedError("trkernels decode delta rule adapter only supports B/T = 1 due to torch.split non-contiguity")
 
     from trkernels.kernels.deltanet.delta_net_recurrent import delta_net_recurrent
