@@ -20,3 +20,8 @@ results/rocprof_smoke/
 .rocprofv3/
 /scratch
 conv_kernel_math.md
+# Local verification checkpoints and generated reports (tracked results stay tracked).
+/results/qwen35_reference*/
+/results/**/*.pt
+/results/**/*.json
+/results/qwen35_verification_sweep/
