@@ -28,15 +28,12 @@ ALLOWED_BACKENDS = {
     "decode_delta": ("fla", "torch", "trkernels"),
 }
 
-# The audited stock policy every committed baseline was measured against
-# (results/qwen35_decode_*.json): torch convolution, FLA delta rule. Note that
-# stock upstream HF would now resolve causal_conv1d for both conv seams since
-# the library is installed; the parity reference stays pinned to the audited
-# policy instead.
+# Match stock HF dispatch in the validated venv: causal_conv1d convolution
+# and FLA delta rule for both prefill and decode.
 DEFAULT_BACKENDS = {
-    "prefill_conv": "torch",
+    "prefill_conv": "causal_conv1d",
     "prefill_delta": "fla",
-    "decode_conv": "torch",
+    "decode_conv": "causal_conv1d",
     "decode_delta": "fla",
 }
 

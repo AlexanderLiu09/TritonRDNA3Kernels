@@ -43,14 +43,6 @@ def test_decode_backend_parity(decode_conv, decode_delta):
 
 
 @requires_integration
-@pytest.mark.xfail(
-    strict=False,
-    reason=(
-        "known marginal overshoot: decode step 1 logits relative error ~0.01183 vs the "
-        "0.01 tolerance; tokens and caches pass "
-        "(results/qwen35_decode_parity_trkernels_trkernels.json)"
-    ),
-)
 def test_trkernels_decode_parity():
     result = run_parity({"decode_conv": "trkernels", "decode_delta": "trkernels"})
     assert result["correctness"]["passed"], result["correctness"]

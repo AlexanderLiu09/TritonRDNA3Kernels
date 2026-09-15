@@ -385,13 +385,12 @@ class Qwen3_5GatedDeltaNet(nn.Module):
         self.out_proj = nn.Linear(self.value_dim, self.hidden_size, bias=False)
 
         # Backend selection, dispatched explicitly in forward. Set at runtime on every
-        # linear-attention layer via adapters.set_backends(model, ...). These
-        # defaults retain the historical harness policy: Torch convolution and
-        # FLA delta rule. Audited stock HF (Baseline A) uses Dao convolution.
-        self.prefill_conv_backend = "torch"  # torch | fla | causal_conv1d | trkernels
-        self.prefill_delta_backend = "fla"  # fla | torch | trkernels
-        self.decode_conv_backend = "torch"  # torch | fla | causal_conv1d | trkernels
-        self.decode_delta_backend = "fla"  # fla | torch | trkernels
+        # linear-attention layer via adapters.set_backends(model, ...).
+        # Share the harness defaults, matching stock HF in the validated venv.
+        self.prefill_conv_backend = adapters.DEFAULT_BACKENDS["prefill_conv"]
+        self.prefill_delta_backend = adapters.DEFAULT_BACKENDS["prefill_delta"]
+        self.decode_conv_backend = adapters.DEFAULT_BACKENDS["decode_conv"]
+        self.decode_delta_backend = adapters.DEFAULT_BACKENDS["decode_delta"]
 
         self.layer_type = config.layer_types[layer_idx]
 

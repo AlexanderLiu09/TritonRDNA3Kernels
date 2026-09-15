@@ -1,5 +1,0 @@
-RMSNorm: ~445 GB/s @ BLOCK_SIZE = 1, saturates as BLOCK_SIZE increases
-Softmax: ~442 GB/s @ BLOCK_SIZE = 1, saturates as BLOCK_SIZE increases
-SwiGLU: ~486 GB/s @ BLOCK_SIZE 1024, 512, 256
-Flash Attention: @ (B, H, N, d) = (8, 16, 2048, 64), ~24 TFLOPS/s (mine) vs ~15 TFLOPS/s (SDPA)
-Phase 6 follow-up: A/B `tl.multiple_of` hints for FlashAttention block starts (`qo_N_start`, `start_c`) on gfx1101. Verify correctness and measure latency at fixed shapes before retaining any hint.
