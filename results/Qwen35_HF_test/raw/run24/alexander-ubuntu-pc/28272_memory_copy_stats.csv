@@ -1,2 +1,0 @@
-"Name","Calls","TotalDurationNs","AverageNs","Percentage","MinNs","MaxNs","StdDev"
-"MEMORY_COPY_HOST_TO_DEVICE",438,298378011,681228.335616,100.00,6200,1240535,449053.253798

@@ -11,7 +11,7 @@ of every Qwen3_5GatedDeltaNet module. This module holds:
    Imports inside adapters are lazy, so an unavailable backend surfaces as
    an ImportError at call time.
 2. The seam tables plus resolve_backends/set_backends/get_backends helpers
-   used by the runner and CLI.
+   used by model integration and verification.
 """
 
 from __future__ import annotations
@@ -57,8 +57,7 @@ def set_backends(model: Any, **seams: str) -> dict[str, str]:
     """Set the full backend policy on every linear-attention layer of the model.
 
     Unspecified seams reset to DEFAULT_BACKENDS, so each call installs a complete,
-    deterministic policy (the parity runner relies on this when it flips between
-    reference and candidate on one loaded model). Returns the applied mapping.
+    deterministic policy. Returns the applied mapping.
     """
 
     applied = resolve_backends(**seams)

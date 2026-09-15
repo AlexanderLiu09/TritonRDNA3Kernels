@@ -1,7 +1,6 @@
 """CPU structure tests for the vendored Qwen3.5 model (no weights, no GPU).
 
-These pass before the TODO(human) dispatch regions are written: they only
-instantiate the model and exercise backend selection, never forward.
+These instantiate the model and exercise backend selection, never forward.
 """
 
 from __future__ import annotations
@@ -9,13 +8,13 @@ from __future__ import annotations
 import pytest
 from transformers.models.qwen3_5.configuration_qwen3_5 import Qwen3_5TextConfig
 
-from trkernels.bench.qwen35 import (
+from trkernels.models.qwen35 import (
     DEFAULT_BACKENDS,
     get_backends,
     resolve_backends,
     set_backends,
 )
-from trkernels.bench.qwen35.modeling_qwen3_5 import Qwen3_5ForCausalLM
+from trkernels.models.qwen35.modeling_qwen3_5 import Qwen3_5ForCausalLM
 
 
 LAYER_TYPES = ["linear_attention", "linear_attention", "linear_attention", "full_attention"]

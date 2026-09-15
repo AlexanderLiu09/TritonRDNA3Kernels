@@ -147,8 +147,8 @@ def load_stock_model(model_path):
 
 def load_modified_model(model_path, backends):
     from transformers import AutoConfig
-    from trkernels.bench.qwen35.adapters import set_backends
-    from trkernels.bench.qwen35.modeling_qwen3_5 import Qwen3_5ForCausalLM
+    from trkernels.models.qwen35.adapters import set_backends
+    from trkernels.models.qwen35.modeling_qwen3_5 import Qwen3_5ForCausalLM
 
     torch.manual_seed(0)
     config = AutoConfig.from_pretrained(model_path, local_files_only=True).get_text_config()
@@ -405,12 +405,12 @@ def step_path(root, case, step):
 
 def capture(args):
     from transformers import AutoTokenizer
-    from trkernels.bench.qwen35.runner import resolve_model_path
+    from trkernels.models.model_path import resolve_model_path
 
     root = args.reference_dir
     if root.exists():
         raise ValueError(f"Reference directory already exists: {root}; choose a new directory")
-    model_path = resolve_model_path(args.model_path)
+    model_path = resolve_model_path(args.model_path, env_var="TRKERNELS_QWEN35_MODEL_PATH")
     metadata = environment(model_path)
     tokenizer = AutoTokenizer.from_pretrained(model_path, local_files_only=True)
     cases = make_cases(tokenizer, args.prompt_lengths, args.decode_steps)
@@ -509,14 +509,16 @@ def diagnostic_exit_code(report):
 
 def compare(args):
     from torch.nn.attention import SDPBackend, sdpa_kernel
-    from trkernels.bench.qwen35.adapters import resolve_backends
-    from trkernels.bench.qwen35.runner import resolve_model_path
-    from trkernels.bench.qwen35 import adapters, modeling_qwen3_5
+    from trkernels.models.qwen35.adapters import resolve_backends
+    from trkernels.models.model_path import resolve_model_path
+    from trkernels.models.qwen35 import adapters, modeling_qwen3_5
 
     report = diagnostic_report()
     try:
         manifest = read_reference(args.reference_dir)
-        model_path = resolve_model_path(args.model_path or manifest["environment"]["model_path"])
+        model_path = resolve_model_path(
+            args.model_path if args.model_path is not None else manifest["environment"]["model_path"]
+        )
         current = environment(model_path)
         check_environment(current, manifest["environment"])
         overrides = {key: getattr(args, key) for key in STOCK_BACKENDS if getattr(args, key) is not None}
@@ -749,7 +751,7 @@ def self_test():
 
 
 def parse_args():
-    from trkernels.bench.qwen35.adapters import ALLOWED_BACKENDS
+    from trkernels.models.qwen35.adapters import ALLOWED_BACKENDS
 
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--self-test", action="store_true", help="Run CPU-only self-checks and exit")
@@ -758,7 +760,11 @@ def parse_args():
     compare_parser = sub.add_parser("compare", help="Run modified model on GPU against a saved reference")
     for child in (capture_parser, compare_parser):
         child.add_argument("--reference-dir", type=Path, required=True)
-        child.add_argument("--model-path", default=None)
+        child.add_argument(
+            "--model-path", default=None,
+            help="Local checkpoint directory; capture defaults to TRKERNELS_QWEN35_MODEL_PATH, "
+                 "compare defaults to the reference manifest's model path",
+        )
     capture_parser.add_argument("--prompt-lengths", type=int, nargs="+", default=PROMPT_LENGTHS)
     capture_parser.add_argument("--decode-steps", type=int, default=16)
     compare_parser.add_argument("--output", type=Path, default=Path("results/qwen35_matching_kl.json"))

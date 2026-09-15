@@ -4,6 +4,7 @@ This is a dispatch audit, not a benchmark: Python tracing and the CPU profiler
 record calls for one prefill and two cached decode steps. No backend is forced.
 """
 
+import argparse
 from collections import Counter
 from datetime import datetime, timezone
 import hashlib
@@ -19,6 +20,8 @@ import transformers
 from transformers import AutoConfig, AutoTokenizer
 from transformers.models.qwen3_5 import modeling_qwen3_5 as stock
 
+from trkernels.models.model_path import resolve_model_path
+
 
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = ROOT / "results/qwen35_stock_backend_audit.json"
@@ -32,11 +35,15 @@ def describe(fn):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--model-path",
+        help="Local checkpoint directory; defaults to TRKERNELS_QWEN35_MODEL_PATH",
+    )
+    args = parser.parse_args()
+    snapshot = resolve_model_path(args.model_path, env_var="TRKERNELS_QWEN35_MODEL_PATH")
     if not torch.cuda.is_available():
         raise RuntimeError("ROCm GPU access is required")
-    snapshot = Path(json.loads(
-        (ROOT / "results/Qwen35_HF_test/env.json").read_text()
-    )["model"]["snapshot_path"])
     config = AutoConfig.from_pretrained(snapshot, local_files_only=True).get_text_config()
     tokenizer = AutoTokenizer.from_pretrained(snapshot, local_files_only=True)
     # Use HF's installed text-only class and automatic checkpoint key conversion.

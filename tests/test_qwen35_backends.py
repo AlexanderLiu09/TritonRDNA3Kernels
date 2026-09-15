@@ -15,7 +15,7 @@ import pytest
 import torch
 import torch.nn.functional as F
 
-from trkernels.bench.qwen35.adapters import (
+from trkernels.models.qwen35.adapters import (
     external_decode_convolution,
     external_prefill_convolution,
     fla_decode_convolution,
@@ -26,13 +26,16 @@ from trkernels.bench.qwen35.adapters import (
     trkernels_prefill_convolution,
     trkernels_prefill_delta_rule,
 )
-from trkernels.bench.qwen35.modeling_qwen3_5 import (
+from trkernels.models.qwen35.modeling_qwen3_5 import (
     l2norm,
     torch_causal_conv1d_update,
     torch_chunk_gated_delta_rule,
     torch_recurrent_gated_delta_rule,
 )
-from trkernels.bench.qwen35.runner import BF16_REL_TOL, FP32_STATE_REL_TOL
+
+
+BF16_REL_TOL = 1e-2
+FP32_STATE_REL_TOL = 1e-4
 
 
 requires_gpu = pytest.mark.skipif(
