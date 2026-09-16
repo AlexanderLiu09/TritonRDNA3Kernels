@@ -42,5 +42,25 @@ comparison when their environment checks pass.
 ```
 
 The audit loads installed HF without forcing its backends and writes
-`results/qwen35_stock_backend_audit.json`. Run it when checking stock dispatch,
-especially after an environment change.
+`results/qwen35_stock_backend_audit.json`. Existing reports are never overwritten;
+use `--output` to select a new path. `--prompt-length` selects an exact token count,
+followed by two fixed-token decode steps. Run it when checking stock dispatch,
+especially after an environment change. For example:
+
+```bash
+TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL=1 ~/venvs/trkernels/bin/python scripts/audit_qwen35_stock_backends.py --prompt-length 128 --output results/qwen35_stock_experimental_new.json
+```
+
+The September 16 experiment is documented in
+[the AOTriton dispatch report](results/qwen35_aotriton_audit/report.md).
+
+For a stock-only attention comparison against saved reference logits and caches:
+
+```bash
+TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL=1 ~/venvs/trkernels/bin/python scripts/compare_qwen35_stock_attention.py --reference-dir results/qwen35_reference --output results/qwen35_stock_attention_new.json
+```
+
+This preserves automatic SDPA selection, records dispatch per forward, and permits
+only the experimental-flag opt-in to differ from the reference environment.
+It reports diagnostics without numerical acceptance thresholds. See the
+[FlashAttention versus math comparison](results/qwen35_aotriton_audit/parity.md).

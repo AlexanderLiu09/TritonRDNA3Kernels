@@ -25,3 +25,4 @@ conv_kernel_math.md
 /results/**/*.pt
 /results/**/*.json
 /results/qwen35_verification_sweep/
+/results/qwen35_aotriton_audit/
