@@ -10,9 +10,10 @@ Work-in-progress Triton kernels for gfx1101 GPUs, with Qwen3.5 model integration
 - `scripts/audit_qwen35_stock_backends.py`: observe installed stock HF dispatch.
 - `src/trkernels/bench/harness.py`: shared individual-kernel timing utilities.
 
-The new full-model benchmarking suite remains future work. Verification records
-KL divergence and cache differences; successful completion is not a numerical
-acceptance threshold. The stock audit records dispatch, not performance.
+Full-model benchmarking supports stock-model warmup and repeated trials across
+multiple prompt lengths. Vendored comparisons are the next increment. Verification
+records KL divergence and cache differences; successful completion is not a
+numerical acceptance threshold. The stock audit records dispatch, not performance.
 
 ## Local model setup
 
@@ -64,3 +65,55 @@ This preserves automatic SDPA selection, records dispatch per forward, and permi
 only the experimental-flag opt-in to differ from the reference environment.
 It reports diagnostics without numerical acceptance thresholds. See the
 [FlashAttention versus math comparison](results/qwen35_aotriton_audit/parity.md).
+
+## Benchmark Increment 2: repeated stock trials
+
+The shared loaders in `src/trkernels/models/qwen35/loading.py` retain the
+verifier's checkpoint checks. Stock imports the installed HF class. No model
+or kernel implementation is changed by the benchmark.
+
+Before timing, check the unpadded calling convention separately. Run each
+command in a fresh process and use new output filenames for reruns:
+
+```bash
+env TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL=1 ~/venvs/trkernels/bin/python scripts/check_qwen35_padding_mask.py --output results/qwen35_benchmark/mask_equivalence_flash.json
+env -u TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL ~/venvs/trkernels/bin/python scripts/check_qwen35_padding_mask.py --output results/qwen35_benchmark/mask_equivalence_math.json
+```
+
+This diagnostic compares all-ones versus omitted masks at 128 and 2,048 prompt
+tokens plus two decode steps. It records logits/cache comparisons and attention
+dispatch. Exit zero requires exact agreement and matching dispatch for this
+narrow equivalence test; no timing claim is made.
+
+Run unprofiled trials at both prompt lengths:
+
+```bash
+env TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL=1 ~/venvs/trkernels/bin/python scripts/bench_qwen35.py --model stock --prompt-lengths 128 2048 --decode-steps 128 --warmup-trials 2 --trials 5 --output results/qwen35_benchmark/stock_flash_128_2048.json
+```
+
+Set the model-path environment variable above or pass `--model-path`. The CLI
+accepts multiple prompt lengths; its default is 128. Each workload runs two
+warmups followed by five measured trials by default. Warmups are saved separately
+and excluded from summaries. For a single smoke trial, use `--warmup-trials 0
+--trials 1`; first-use compilation/initialization can affect that timing.
+Use `env -u TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL` instead of the opt-in above
+for the baseline without experimental attention. Reports refuse overwrites and
+identify incomplete/error runs. Local benchmark outputs are ignored by Git.
+
+1. `prepare_inputs` repeats and slices the verifier's passage, with tensors and
+   absolute positions allocated before timing. There is no chat template or padding.
+2. Every `run_trial` starts with a fresh cache, times prefill, then carries the cache
+   through single-token replay. Synchronization brackets each complete phase.
+3. Final logit shape/finiteness and cache length are checked outside timing.
+   A 128-token prompt plus 128 decode calls must leave 256 consumed tokens.
+4. JSON saves each completed trial, exact IDs, raw durations, environment/source
+   identifiers, and per-workload median/min/max summaries. Decode tokens/s is
+   derived from the median decode duration. Per-trial tokens/s means calls divided by elapsed seconds;
+   it excludes sampling, tokenization, input preparation, and server overhead.
+
+CPU checks:
+
+```bash
+~/venvs/trkernels/bin/python -m pytest -q tests/test_qwen35_benchmark.py
+~/venvs/trkernels/bin/python scripts/verify_qwen35.py --self-test
+```

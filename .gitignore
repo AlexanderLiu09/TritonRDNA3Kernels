@@ -26,3 +26,6 @@ conv_kernel_math.md
 /results/**/*.json
 /results/qwen35_verification_sweep/
 /results/qwen35_aotriton_audit/
+# Local model benchmark runs and scratch output.
+/results/qwen35_benchmark*/
+/results/dump
