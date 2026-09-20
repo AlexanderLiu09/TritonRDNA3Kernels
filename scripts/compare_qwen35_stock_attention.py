@@ -15,6 +15,7 @@ import warnings
 import torch
 
 import verify_qwen35 as verifier
+from trkernels.utils import bench_utils
 
 
 FLAG = "TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL"
@@ -76,22 +77,22 @@ def main():
     report = verifier.diagnostic_report()
     report.update(candidate_model="installed_stock_hf", candidate_attention="sdpa_automatic",
                   attention_override=None, attention_dispatch=[],
-                  experiment_sha256=verifier.file_hash(__file__))
+                  experiment_sha256=bench_utils.file_hash(__file__))
     with warnings.catch_warnings(record=True) as captured:
         warnings.simplefilter("always")
         try:
             manifest = verifier.read_reference(args.reference_dir)
             model_path = Path(manifest["environment"]["model_path"])
-            current = verifier.environment(model_path)
+            current = bench_utils.environment(model_path)
             report.update(environment=current, reference_environment=manifest["environment"],
                           reference_dir=str(args.reference_dir.resolve()), cases=manifest["cases"],
                           reference_backends=manifest["backends"])
             report["allowed_environment_changes"] = check_environment(current, manifest["environment"])
-            if manifest["backends"] != verifier.STOCK_BACKENDS:
+            if manifest["backends"] != bench_utils.STOCK_BACKENDS:
                 raise ValueError("Reference must use stock convolution and DeltaNet backends")
             model = verifier.load_stock_model(model_path)
-            report.update(stock_bindings=verifier.stock_bindings(model),
-                          candidate_backends=verifier.STOCK_BACKENDS, weight_check_passed=True)
+            report.update(stock_bindings=bench_utils.stock_bindings(model),
+                          candidate_backends=bench_utils.STOCK_BACKENDS, weight_check_passed=True)
             if list(model.config.layer_types) != manifest["layer_types"]:
                 raise ValueError("Candidate layer types differ from reference")
             observed = ObservedForward(model, report["attention_dispatch"])
@@ -103,7 +104,7 @@ def main():
             report["warnings"] = [
                 {"category": w.category.__name__, "message": str(w.message)} for w in captured
             ]
-            verifier.write_json(args.output, report)
+            bench_utils.write_json(args.output, report)
     print(report["status"], report["kl_summary"]["by_phase"], flush=True)
     print(f"Saved {args.output}", flush=True)
     return verifier.diagnostic_exit_code(report)

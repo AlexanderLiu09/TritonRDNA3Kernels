@@ -15,6 +15,7 @@ import torch
 
 import bench_qwen35 as bench
 import verify_qwen35 as verifier
+from trkernels.utils import bench_utils
 from trkernels.models.model_path import resolve_model_path
 from trkernels.models.qwen35 import loading
 
@@ -88,21 +89,22 @@ def main():
         from transformers import AutoTokenizer
 
         model_path = resolve_model_path(args.model_path, env_var="TRKERNELS_QWEN35_MODEL_PATH")
-        report.update(environment=verifier.environment(model_path),
-                      diagnostic_sha256=verifier.file_hash(__file__),
-                      runner_sha256=verifier.file_hash(bench.__file__),
-                      loading_sha256=verifier.file_hash(loading.__file__))
+        report.update(environment=bench_utils.environment(model_path),
+                      diagnostic_sha256=bench_utils.file_hash(__file__),
+                      bench_utils_sha256=bench_utils.file_hash(bench_utils.__file__),
+                      runner_sha256=bench_utils.file_hash(bench.__file__),
+                      loading_sha256=bench_utils.file_hash(loading.__file__))
         tokenizer = AutoTokenizer.from_pretrained(model_path, local_files_only=True)
         model = loading.load_stock_model(model_path)
-        report.update(stock_bindings=verifier.stock_bindings(model), weight_check_passed=True)
-        for case in verifier.make_cases(tokenizer, [128, 2048], 2):
+        report.update(stock_bindings=bench_utils.stock_bindings(model), weight_check_passed=True)
+        for case in bench_utils.make_cases(tokenizer, [128, 2048], 2):
             print(f"Checking {case['name']}: prefill and two decode steps", flush=True)
             reference = capture_steps(model, case, with_mask=True)
             candidate = capture_steps(model, case, with_mask=False)
             rows = compare_steps(reference, candidate)
             passed = all(row["passed"] for row in rows)
             report["cases"].append({**case, "steps": rows, "passed": passed})
-            verifier.write_json(args.output, report)
+            bench_utils.write_json(args.output, report)
             del reference, candidate
             print(f"{case['name']}: exact equality and matching dispatch = {passed}", flush=True)
             if not passed:
@@ -112,7 +114,7 @@ def main():
         report.update(status="error", error=f"{type(exc).__name__}: {exc}")
         print(report["error"], file=sys.stderr)
     finally:
-        verifier.write_json(args.output, report)
+        bench_utils.write_json(args.output, report)
     print(f"Saved {args.output}", flush=True)
     return 0 if report["passed"] else 1
 

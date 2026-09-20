@@ -93,8 +93,8 @@ def test_exact_replayed_sequence(bench):
             assert add_special_tokens is False
             return list(text.encode())
 
-    cases = bench.verifier.make_cases(Tokenizer(), [128, 2048], 128)
-    source = (bench.verifier.PROSE * 20).encode()
+    cases = bench.bench_utils.make_cases(Tokenizer(), [128, 2048], 128)
+    source = (bench.bench_utils.PROSE * 20).encode()
     for case in cases:
         length = len(case["prompt_ids"])
         assert case["prompt_ids"] == list(source[:length])
@@ -162,8 +162,8 @@ def cpu_runner(bench, monkeypatch):
     monkeypatch.setattr(bench, "resolve_model_path", lambda *a, **kw: Path("/fake/checkpoint"))
     monkeypatch.setattr(AutoTokenizer, "from_pretrained", lambda *a, **kw: Tokenizer())
     monkeypatch.setattr(bench.loading, "load_stock_model", load)
-    monkeypatch.setattr(bench.verifier, "environment", lambda path: {"environment": {}})
-    monkeypatch.setattr(bench.verifier, "stock_bindings", lambda model: {})
+    monkeypatch.setattr(bench.bench_utils, "environment", lambda path: {"environment": {}})
+    monkeypatch.setattr(bench.bench_utils, "stock_bindings", lambda model: {})
     monkeypatch.setattr(bench.subprocess, "check_output", lambda *a, **kw: "test-revision\n")
     monkeypatch.setattr(bench, "prepare_inputs", prepare_on_cpu)
     monkeypatch.setattr(bench.torch.cuda, "synchronize", lambda: events.append("sync"))
@@ -300,9 +300,10 @@ def test_completed_trials_saved_before_next_trial(bench, cpu_runner, monkeypatch
 
 
 def test_verifier_keeps_shared_loader_names(bench):
-    assert bench.verifier.load_stock_model is bench.loading.load_stock_model
-    assert bench.verifier.load_modified_model is bench.loading.load_vendored_model
-    assert bench.verifier.check_loaded_weights is bench.loading.check_loaded_weights
+    verifier = importlib.import_module("verify_qwen35")
+    assert verifier.load_stock_model is bench.loading.load_stock_model
+    assert verifier.load_modified_model is bench.loading.load_vendored_model
+    assert verifier.check_loaded_weights is bench.loading.check_loaded_weights
 
 
 @pytest.mark.parametrize("change", [None, "cache", "logits", "dispatch", "nan"])

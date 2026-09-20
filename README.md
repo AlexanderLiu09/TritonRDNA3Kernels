@@ -72,6 +72,10 @@ The shared loaders in `src/trkernels/models/qwen35/loading.py` retain the
 verifier's checkpoint checks. Stock imports the installed HF class. No model
 or kernel implementation is changed by the benchmark.
 
+`src/trkernels/utils/bench_utils.py` holds the shared token workloads, JSON
+writing, source hashing, environment metadata, and stock-backend checks used
+by the benchmark and verification scripts.
+
 Before timing, check the unpadded calling convention separately. Run each
 command in a fresh process and use new output filenames for reruns:
 

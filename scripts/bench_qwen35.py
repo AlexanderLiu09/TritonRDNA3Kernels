@@ -16,7 +16,7 @@ import torch
 
 from trkernels.models.model_path import resolve_model_path
 from trkernels.models.qwen35 import loading
-import verify_qwen35 as verifier
+from trkernels.utils import bench_utils
 
 
 def positive_int(value):
@@ -143,20 +143,20 @@ def main(argv=None):
         model_path = resolve_model_path(args.model_path, env_var="TRKERNELS_QWEN35_MODEL_PATH")
         repo = Path(__file__).resolve().parents[1]
         report.update(
-            environment=verifier.environment(model_path),
+            environment=bench_utils.environment(model_path),
             git_revision=subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip(),
             git_status=subprocess.check_output(["git", "status", "--short"], cwd=repo, text=True),
-            source_sha256={str(Path(path).resolve().relative_to(repo)): verifier.file_hash(path)
-                           for path in (__file__, loading.__file__, verifier.__file__)},
+            source_sha256={str(Path(path).resolve().relative_to(repo)): bench_utils.file_hash(path)
+                           for path in (__file__, loading.__file__, bench_utils.__file__)},
         )
         tokenizer = AutoTokenizer.from_pretrained(model_path, local_files_only=True)
-        cases = verifier.make_cases(tokenizer, args.prompt_lengths, args.decode_steps)
+        cases = bench_utils.make_cases(tokenizer, args.prompt_lengths, args.decode_steps)
         report.update(tokenizer_class=type(tokenizer).__name__,
                       chat_template_applied=False, add_special_tokens=False)
         print("Loading installed stock HF; automatic SDPA selection", flush=True)
         model = loading.load_stock_model(model_path)
-        report.update(stock_bindings=verifier.stock_bindings(model),
-                      weight_check_passed=True, backends=verifier.STOCK_BACKENDS)
+        report.update(stock_bindings=bench_utils.stock_bindings(model),
+                      weight_check_passed=True, backends=bench_utils.STOCK_BACKENDS)
 
         for case in cases:
             case_result = {
@@ -167,7 +167,7 @@ def main(argv=None):
             }
             report["cases"].append(case_result)
             prompt, decode = prepare_inputs(case, "cuda:0")
-            verifier.write_json(args.output, report)
+            bench_utils.write_json(args.output, report)
             print("Experimental AOTriton:", report["environment"]["environment"].get(
                 "TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL"), flush=True)
             print(f"SMOKE TEST: {len(case['prompt_ids'])} prompt tokens, {len(decode)} decode calls; {args.warmup_trials} warmup reps",
@@ -176,11 +176,11 @@ def main(argv=None):
 
             for _ in range(args.warmup_trials):
                 case_result["warmup_trials"].append(run_trial(model, prompt, decode))
-                verifier.write_json(args.output, report)
+                bench_utils.write_json(args.output, report)
 
             for _ in range(args.trials):
                 case_result["measured_trials"].append(run_trial(model, prompt, decode))
-                verifier.write_json(args.output, report)
+                bench_utils.write_json(args.output, report)
 
                 # report["trials"][f"run_{i}"] = trial
                 # print(f"Prefill {trial['prefill_ms']:.3f} ms; decode {trial['decode_seconds']:.6f} s; "
@@ -212,7 +212,7 @@ def main(argv=None):
                                   "tok/s": args.decode_steps / decode_median
             }
             case_result["summary"] = summary
-            verifier.write_json(args.output, report)
+            bench_utils.write_json(args.output, report)
 
             print(f"============= Summary for case {case["name"]} ===============")
             print(f"Prefill: {(prefill_median * 1000):.3f} ms")
@@ -226,7 +226,7 @@ def main(argv=None):
         report.update(status="error", error=f"{type(exc).__name__}: {exc}")
         print(report["error"], file=sys.stderr)
     finally:
-        verifier.write_json(args.output, report)
+        bench_utils.write_json(args.output, report)
     print(f"Saved {args.output}", flush=True)
     return 0 if report["complete"] else 1
 
