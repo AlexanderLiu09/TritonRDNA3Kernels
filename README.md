@@ -129,8 +129,9 @@ length checks, not numerical parity or a comparative speedup.
    through single-token replay. Synchronization brackets each complete phase.
 3. Final logit shape/finiteness and cache length are checked outside timing.
    A 128-token prompt plus 128 decode calls must leave 256 consumed tokens.
-4. JSON saves each completed trial, exact IDs, raw durations, environment/source
-   identifiers, and per-workload median/min/max summaries. Decode tokens/s is
+4. The report JSON saves each completed trial, raw durations, environment/source
+   identifiers, and per-workload median/min/max summaries. Exact IDs live in an
+   adjacent `.inputs.json` file referenced by filename and SHA-256. Decode tokens/s is
    derived from the median decode duration. Per-trial tokens/s means calls divided by elapsed seconds;
    it excludes sampling, tokenization, input preparation, and server overhead.
 
@@ -149,17 +150,21 @@ same Python interpreter. Inspect the full schedule without running a model or
 creating output files:
 
 ```bash
-~/venvs/trkernels/bin/python scripts/bench_qwen35_matrix.py --output-dir results/qwen35_benchmark/matrix_01 --dry-run
+~/venvs/trkernels/bin/python scripts/bench_qwen35_matrix.py --seed 0 --dry-run
 ```
 
-Set `TRKERNELS_QWEN35_MODEL_PATH` as above or supply `--model-path`. The output
-directory must be new, including for a dry run. At a dedicated benchmark time,
-remove `--dry-run` to execute the schedule. The driver does not schedule future
-runs or start any background work.
+Set `TRKERNELS_QWEN35_MODEL_PATH` as above or supply `--model-path`. The driver
+automatically names a new experiment directory under `--output-root`, which
+defaults to the repository's `results/qwen35_benchmark/`. The old `--output-dir`
+option is removed. At a dedicated benchmark time, remove `--dry-run` to execute
+the schedule. The driver does not schedule future runs or start background work.
 
 Defaults are `--rounds 5 --prompt-lengths 128 2048 --decode-steps 128
---warmup-trials 2`. Each child receives `--trials 1`. Odd-numbered rounds use
-this order; even-numbered rounds reverse it:
+--warmup-trials 2 --seed 0`. Each child receives `--trials 1`. Every round shuffles
+a fresh copy of these seven configurations using one local seeded random-number
+generator. The same seed reproduces configuration order; timestamped directory
+names still change between invocations. Chance repeats across round boundaries
+are allowed. The seed and exact execution order are saved in the manifest.
 
 | Configuration | Model | Decode convolution | Decode recurrence | Experimental AOTriton |
 |---|---|---|---|---|
@@ -178,10 +183,12 @@ five measured trials per configuration per prompt length. Prefill stays fixed
 to causal-conv1d and FLA for vendored runs; no profiling is enabled.
 
 Each command and log path is printed before execution. Child stdout/stderr go to
-a combined `.log`, alongside its `.json` report. An atomically updated
-`manifest.json` records settings, driver source hash, execution order, commands,
-paths, return codes, and completion status. The driver checks report completion,
-configuration, and workload/trial counts before continuing. Failures or interrupts
+a combined `.log`, alongside its `.json` report and `.inputs.json` companion.
+An atomically updated version-2 `manifest.json` records settings, seed, scheduling
+policy, driver source hash, execution order, commands, paths, return codes, and
+completion status. The driver checks report completion, configuration, workload
+and trial counts, and companion input hashes before continuing. All children
+must have the same input hash for the shared workload. Failures or interrupts
 stop the sequence and preserve earlier results; no automatic retry, resume, or
 overwrite is performed. A return code of `null` means no child exit code was
 obtained, for example on interruption or launch failure.
@@ -189,6 +196,49 @@ obtained, for example on interruption or launch failure.
 Keep output directories under `results/qwen35_benchmark/` so reports, manifests,
 and logs are covered by the existing Git ignore rule. Aggregate performance
 tables and speedup interpretation are a separate step.
+
+### Output layout and input companions
+
+One experiment timestamp is captured in local Pacific time
+(`America/Los_Angeles`, observing PDT/PST). New reports and manifests use
+`created_at` with a numeric offset, `timezone`, and `timezone_abbreviation`;
+they no longer write `created_utc`. Directory names include microseconds and the
+abbreviation. Existing directories/files are never overwritten, including a
+timestamp collision. Dry runs print proposed paths but create nothing.
+
+```text
+results/qwen35_benchmark/
+  test_2026-09-21_14-30-05.123456_PDT/
+    manifest.json
+    stock_math/
+      round_01.json
+      round_01.inputs.json
+      round_01.log
+      ...
+    stock_AO/
+    vendored_causal_conv1d_fla_AO/
+    vendored_fla_fla_AO/
+    vendored_trkernels_fla_AO/
+    vendored_causal_conv1d_trkernels_AO/
+    vendored_trkernels_trkernels_AO/
+```
+
+Vendored folder names give decode convolution followed by decode recurrence.
+`_AO` means experimental AOTriton enabled; `_math` names the flag-unset baseline
+based on the existing audit. These names do not force or independently verify
+attention dispatch. Automatic SDPA selection is unchanged.
+
+Version-3 result JSONs keep case names, `prompt_tokens`, `decode_calls`, raw
+warmup/measured records, summaries, and provenance. Token arrays are stored once
+before model loading in a version-1 companion payload containing only
+`format_version` and `cases` with `name`, `prompt_ids`, and `continuation_ids`.
+The main report's `inputs` object records the relative companion filename in
+`path` and the file hash in `sha256`. Keep the report and companion together
+when moving them. Both files are protected against overwrites.
+
+Manual runs keep `--output`: for `--output example.json`, the benchmark also
+creates `example.inputs.json`. Old result files are not migrated. Timing uses
+the same elapsed-time clock and unchanged trial function.
 
 The added both-FLA execution smoke test can be run independently:
 
@@ -201,5 +251,5 @@ to check import isolation and interruption cleanup. They never launch model
 benchmarks:
 
 ```bash
-~/venvs/trkernels/bin/python -m pytest -q tests/test_qwen35_matrix.py tests/test_qwen35_benchmark.py
+~/venvs/trkernels/bin/python -m pytest -q tests/test_qwen35_matrix.py tests/test_qwen35_benchmark.py tests/test_benchmark_reports.py
 ```

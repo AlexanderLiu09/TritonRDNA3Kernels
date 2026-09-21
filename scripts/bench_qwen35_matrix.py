@@ -6,21 +6,23 @@ This driver never imports the benchmark, PyTorch, or GPU reporting utilities.
 """
 
 import argparse
-from datetime import datetime, timezone
 import hashlib
 import json
 import os
 from pathlib import Path
+import random
 import shlex
 import signal
 import subprocess
 import sys
 
 from trkernels.models.model_path import resolve_model_path
+from trkernels.utils import benchmark_reports as reports
 
 
 REPO = Path(__file__).resolve().parents[1]
 EXPERIMENTAL_FLAG = "TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL"
+SCHEDULING_POLICY = "seeded_shuffle"
 # name, model, decode convolution, decode recurrence, experimental flag
 CONFIGURATIONS = (
     ("stock_default", "stock", "causal_conv1d", "fla", None),
@@ -50,8 +52,9 @@ def nonnegative_int(value):
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model-path", help="Otherwise use TRKERNELS_QWEN35_MODEL_PATH")
-    parser.add_argument("--output-dir", type=Path, required=True,
-                        help="New directory, preferably under results/qwen35_benchmark/")
+    parser.add_argument("--output-root", type=Path, default=REPO / "results/qwen35_benchmark",
+                        help="Parent for an automatically named test_<Pacific datetime> directory")
+    parser.add_argument("--seed", type=nonnegative_int, default=0)
     parser.add_argument("--rounds", type=positive_int, default=5)
     parser.add_argument("--prompt-lengths", type=positive_int, nargs="+", default=[128, 2048])
     parser.add_argument("--decode-steps", type=positive_int, default=128)
@@ -62,11 +65,15 @@ def parse_args(argv=None):
 
 def build_schedule(args, model_path, output_dir):
     runs = []
+    rng = random.Random(args.seed)
     for round_number in range(1, args.rounds + 1):
-        order = CONFIGURATIONS if round_number % 2 else reversed(CONFIGURATIONS)
+        order = list(CONFIGURATIONS)
+        rng.shuffle(order)
         for name, model, conv, delta, experimental in order:
-            stem = f"round_{round_number:02d}_{name}"
-            output = output_dir / f"{stem}.json"
+            suffix = "AO" if experimental == "1" else "math"
+            folder = f"stock_{suffix}" if model == "stock" else f"vendored_{conv}_{delta}_{suffix}"
+            stem = output_dir / folder / f"round_{round_number:02d}"
+            output = stem.with_suffix(".json")
             command = [sys.executable, str(REPO / "scripts/bench_qwen35.py"),
                        "--model", model, "--model-path", str(model_path),
                        "--prompt-lengths", *map(str, args.prompt_lengths),
@@ -80,7 +87,8 @@ def build_schedule(args, model_path, output_dir):
                 "backends": {"prefill_conv": "causal_conv1d", "prefill_delta": "fla",
                              "decode_conv": conv, "decode_delta": delta},
                 "experimental_flag": experimental, "command": command,
-                "output": str(output), "log": str(output_dir / f"{stem}.log"),
+                "output": str(output), "inputs": str(reports.inputs_path(output)),
+                "log": str(stem.with_suffix(".log")),
                 "status": "pending", "returncode": None,
             })
     return runs
@@ -137,7 +145,7 @@ def run_child(run):
 def validate_report(run, args, model_path):
     """Reject missing/incomplete or mismatched child reports before continuing."""
     report = json.loads(Path(run["output"]).read_text())
-    expected = {"status": "completed", "complete": True, "model": run["model"],
+    expected = {"report_version": 3, "status": "completed", "complete": True, "model": run["model"],
                 "backends": run["backends"], "warmup_trials": args.warmup_trials,
                 "measured_trials": 1, "dispatch_profiled": False,
                 "measurement": "fixed_token_replay"}
@@ -149,10 +157,14 @@ def validate_report(run, args, model_path):
         raise ValueError("Child report experimental flag differs from requested setting")
     if environment["model_path"] != str(model_path):
         raise ValueError("Child report checkpoint path differs from requested path")
-    if len(report["cases"]) != len(args.prompt_lengths):
+    inputs = reports.read_inputs(run["output"], report["inputs"])
+    if len(report["cases"]) != len(args.prompt_lengths) or len(inputs) != len(args.prompt_lengths):
         raise ValueError("Child report workload count differs from requested count")
-    for case, length in zip(report["cases"], args.prompt_lengths):
-        if len(case["prompt_ids"]) != length or len(case["continuation_ids"]) != args.decode_steps:
+    for case, tokens, length in zip(report["cases"], inputs, args.prompt_lengths):
+        if case["name"] != f"prompt_{length}" or tokens["name"] != case["name"]:
+            raise ValueError("Child report and inputs case names differ from requested workload")
+        if (case["prompt_tokens"] != length or case["decode_calls"] != args.decode_steps
+                or len(tokens["prompt_ids"]) != length or len(tokens["continuation_ids"]) != args.decode_steps):
             raise ValueError("Child report token counts differ from requested workload")
         if len(case["warmup_trials"]) != args.warmup_trials or len(case["measured_trials"]) != 1:
             raise ValueError("Child report trial counts differ from requested counts")
@@ -163,16 +175,19 @@ def validate_report(run, args, model_path):
                     or trial["final_cache_length"] != length + args.decode_steps
                     or trial["final_logits_finite"] is not True):
                 raise ValueError("Child report trial workload or execution checks failed")
+    return report["inputs"]["sha256"]
 
 
 def main(argv=None):
     args = parse_args(argv)
     try:
         model_path = resolve_model_path(args.model_path, env_var="TRKERNELS_QWEN35_MODEL_PATH")
-        output_dir = args.output_dir.expanduser().resolve()
+        started = reports.pacific_now()
+        output_dir = args.output_root.expanduser().resolve() / reports.experiment_name(started)
         if output_dir.exists():
             raise FileExistsError(f"Output directory already exists: {output_dir}")
         runs = build_schedule(args, model_path, output_dir)
+        print(f"Scheduling policy: {SCHEDULING_POLICY}; seed: {args.seed}", flush=True)
         if args.dry_run:
             print(f"DRY RUN: {len(runs)} processes; no children or files created. Working directory: {REPO}")
             for index, run in enumerate(runs, 1):
@@ -185,13 +200,14 @@ def main(argv=None):
 
     manifest_path = output_dir / "manifest.json"
     manifest = {
-        "manifest_version": 1, "status": "running", "complete": False,
-        "created_utc": datetime.now(timezone.utc).isoformat(),
+        "manifest_version": 2, "status": "running", "complete": False,
+        **reports.timestamp_fields(started),
+        "seed": args.seed, "scheduling_policy": SCHEDULING_POLICY,
         "driver_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
         "cwd": str(REPO), "model_path": str(model_path),
         "rounds": args.rounds, "prompt_lengths": args.prompt_lengths,
         "decode_steps": args.decode_steps, "warmup_trials": args.warmup_trials,
-        "measured_trials_per_workload": 1, "runs": runs,
+        "measured_trials_per_workload": 1, "inputs_sha256": None, "runs": runs,
     }
     current = None
     exit_code = 0
@@ -201,10 +217,15 @@ def main(argv=None):
             print_run(index, len(runs), current)
             current["status"] = "running"
             write_manifest(manifest_path, manifest)
+            Path(current["output"]).parent.mkdir(parents=True, exist_ok=True)
             current["returncode"] = run_child(current)
             if current["returncode"] != 0:
                 raise RuntimeError(f"Child exited with code {current['returncode']}; see {current['log']}")
-            validate_report(current, args, model_path)
+            digest = validate_report(current, args, model_path)
+            if manifest["inputs_sha256"] is not None and manifest["inputs_sha256"] != digest:
+                raise ValueError("Child input IDs differ from earlier matrix workloads")
+            manifest["inputs_sha256"] = digest
+            current["inputs_sha256"] = digest
             current["status"] = "completed"
             write_manifest(manifest_path, manifest)
             print(f"Completed {index}/{len(runs)}: {current['configuration']}", flush=True)

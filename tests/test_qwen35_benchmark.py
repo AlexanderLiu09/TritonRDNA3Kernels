@@ -138,6 +138,15 @@ def test_existing_report_preserved(bench, tmp_path):
     assert output.read_text() == "original"
 
 
+def test_existing_inputs_preserved(bench, tmp_path):
+    output = tmp_path / "report.json"
+    inputs = bench.reports.inputs_path(output)
+    inputs.write_text("original inputs")
+    with pytest.raises(FileExistsError):
+        bench.main(["--output", str(output)])
+    assert inputs.read_text() == "original inputs" and not output.exists()
+
+
 def test_failure_recorded_before_loading(bench, tmp_path, monkeypatch):
     def fail(*args, **kwargs):
         raise ValueError("missing checkpoint")
@@ -214,6 +223,9 @@ def test_repeated_workloads_and_summaries(bench, cpu_runner, tmp_path,
                        "--trials", str(measured_count)]) == 0
     report = json.loads(output.read_text())
     assert report["complete"] and report["status"] == "completed"
+    assert report["report_version"] == 3 and "created_utc" not in report
+    assert report["timezone"] == "America/Los_Angeles"
+    inputs = bench.reports.read_inputs(output, report["inputs"])
     assert not report["smoke_test"] and report["warmup_trials"] == 2
     assert report["measured_trials"] == measured_count
     assert report["model_class"].endswith(".FakeModel")
@@ -224,9 +236,11 @@ def test_repeated_workloads_and_summaries(bench, cpu_runner, tmp_path,
     assert len(cpu_runner.loads) == 1
     assert cpu_runner.prepared == ["prompt_3", "prompt_5"]
 
-    for case, length, scale in zip(report["cases"], (3, 5), (1, 10)):
-        assert len(case["prompt_ids"]) == length
-        assert len(case["continuation_ids"]) == 2
+    for case, tokens, length, scale in zip(report["cases"], inputs, (3, 5), (1, 10)):
+        assert case["prompt_tokens"] == len(tokens["prompt_ids"]) == length
+        assert case["decode_calls"] == len(tokens["continuation_ids"]) == 2
+        assert case["name"] == tokens["name"]
+        assert "prompt_ids" not in case and "continuation_ids" not in case
         assert len(case["warmup_trials"]) == 2
         assert len(case["measured_trials"]) == measured_count
         raw = case["warmup_trials"] + case["measured_trials"]
@@ -255,7 +269,7 @@ def test_repeated_workloads_and_summaries(bench, cpu_runner, tmp_path,
     forwards = [event for event in cpu_runner.events if isinstance(event, tuple)]
     assert len(forwards) == 2 * trials_per_case * 3
     for index, length in enumerate((3, 5)):
-        case = report["cases"][index]
+        case = inputs[index]
         expected = [("forward", case["prompt_ids"], 0)] + [
             ("forward", [token], length + step)
             for step, token in enumerate(case["continuation_ids"])]
@@ -307,10 +321,16 @@ def test_completed_trials_saved_before_next_trial(bench, cpu_runner, monkeypatch
     output = tmp_path / "report.json"
     run_trial = bench.run_trial
     completed = 0
+    original_inputs = None
 
     def inspect_saved_progress(*args):
-        nonlocal completed
+        nonlocal completed, original_inputs
         report = json.loads(output.read_text())
+        inputs = bench.reports.inputs_path(output)
+        current_inputs = (inputs.read_bytes(), inputs.stat().st_mtime_ns)
+        if original_inputs is None:
+            original_inputs = current_inputs
+        assert current_inputs == original_inputs
         saved = sum(len(case["warmup_trials"]) + len(case["measured_trials"])
                     for case in report["cases"])
         assert saved == completed, "Completed trials must be saved before starting the next trial"
@@ -322,6 +342,23 @@ def test_completed_trials_saved_before_next_trial(bench, cpu_runner, monkeypatch
     assert bench.main(["--output", str(output), "--prompt-lengths", "3",
                        "--decode-steps", "2", "--warmup-trials", "1", "--trials", "2"]) == 0
     assert completed == 3
+
+
+def test_inputs_saved_before_loading_and_preserved_on_failure(bench, cpu_runner, monkeypatch, tmp_path):
+    output = tmp_path / "report.json"
+
+    def fail_load(path):
+        report = json.loads(output.read_text())
+        cases = bench.reports.read_inputs(output, report["inputs"])
+        assert cases == [{"name": "prompt_3", "prompt_ids": [84, 104, 101],
+                          "continuation_ids": [32, 99]}]
+        raise RuntimeError("injected loading failure")
+
+    monkeypatch.setattr(bench.loading, "load_stock_model", fail_load)
+    assert bench.main(["--output", str(output), "--prompt-lengths", "3", "--decode-steps", "2"]) == 1
+    report = json.loads(output.read_text())
+    assert report["error"] == "RuntimeError: injected loading failure"
+    assert bench.reports.read_inputs(output, report["inputs"])[0]["prompt_ids"] == [84, 104, 101]
 
 
 def configure_fake_layers(model, backends):

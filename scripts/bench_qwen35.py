@@ -5,7 +5,6 @@ Set TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL before launching Python.
 """
 
 import argparse
-from datetime import datetime, timezone
 from pathlib import Path
 import subprocess
 import sys
@@ -17,6 +16,7 @@ import torch
 from trkernels.models.model_path import resolve_model_path
 from trkernels.models.qwen35 import loading
 from trkernels.utils import bench_utils
+from trkernels.utils import benchmark_reports as reports
 
 
 def positive_int(value):
@@ -69,7 +69,7 @@ def check_vendored_backends(model, expected):
 
 def source_hashes(repo, model_name, backends):
     """Hash local implementation files without importing custom GPU kernels."""
-    paths = [Path(__file__), Path(loading.__file__), Path(bench_utils.__file__)]
+    paths = [Path(__file__), Path(loading.__file__), Path(bench_utils.__file__), Path(reports.__file__)]
     if model_name == "vendored":
         paths.extend(Path(loading.__file__).with_name(name)
                      for name in ("modeling_qwen3_5.py", "adapters.py"))
@@ -167,12 +167,15 @@ def main(argv=None):
         backends.update(decode_conv=args.decode_conv or "causal_conv1d",
                         decode_delta=args.decode_delta or "fla")
     smoke_test = args.warmup_trials == 0
+    for path in (args.output, reports.inputs_path(args.output)):
+        if path.exists():
+            raise FileExistsError(f"Output file already exists: {path}")
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with args.output.open("x"):
         pass
     report = {
-        "report_version": 2, "status": "running", "complete": False,
-        "created_utc": datetime.now(timezone.utc).isoformat(),
+        "report_version": 3, "status": "running", "complete": False,
+        **reports.timestamp_fields(reports.pacific_now()),
         "measurement": "fixed_token_replay", "model": args.model,
         "smoke_test": smoke_test, "warmup_trials": args.warmup_trials,
         "measured_trials": args.trials, "backends": backends,
@@ -195,8 +198,10 @@ def main(argv=None):
         )
         tokenizer = AutoTokenizer.from_pretrained(model_path, local_files_only=True)
         cases = bench_utils.make_cases(tokenizer, args.prompt_lengths, args.decode_steps)
-        report.update(tokenizer_class=type(tokenizer).__name__,
+        report.update(inputs=reports.write_inputs(args.output, cases),
+                      tokenizer_class=type(tokenizer).__name__,
                       chat_template_applied=False, add_special_tokens=False)
+        bench_utils.write_json(args.output, report)
         print(f"Loading {args.model} model; automatic SDPA selection", flush=True)
         if args.model == "stock":
             model = loading.load_stock_model(model_path)
@@ -210,7 +215,8 @@ def main(argv=None):
 
         for case in cases:
             case_result = {
-                **case,
+                "name": case["name"], "prompt_tokens": len(case["prompt_ids"]),
+                "decode_calls": len(case["continuation_ids"]),
                 "warmup_trials": [],
                 "measured_trials": [],
                 "summary": None,
