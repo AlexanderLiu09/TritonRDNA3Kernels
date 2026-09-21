@@ -1,6 +1,6 @@
 #!/usr/bin/env python
-"""Increment 2: unprofiled stock Qwen3.5 fixed-token replay trial with warmup and measured reps.
-No generation, teacher forcing used.
+"""Stock or vendored Qwen3.5 fixed-token replay with warmup and measured trials.
+Unprofiled teacher-forced forwards, not generation or serving throughput.
 Set TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL before launching Python.
 """
 
@@ -33,7 +33,11 @@ def non_neg_int(value):
 
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--model", choices=["stock"], default="stock")
+    parser.add_argument("--model", choices=["stock", "vendored"], default="stock")
+    parser.add_argument("--decode-conv", choices=["causal_conv1d", "fla", "trkernels"], default=None,
+                        help="Vendored only; default: causal_conv1d")
+    parser.add_argument("--decode-delta", choices=["fla", "trkernels"], default=None,
+                        help="Vendored only; default: fla")
     parser.add_argument("--model-path", help="Local checkpoint; otherwise TRKERNELS_QWEN35_MODEL_PATH")
     parser.add_argument("--prompt-lengths", type=positive_int, nargs='+', default=[128],
                         help="Prefill prompt lengths (default: 128)")
@@ -41,7 +45,40 @@ def parse_args(argv=None):
     parser.add_argument("--warmup-trials", type=non_neg_int, default=2)
     parser.add_argument("--trials", type=positive_int, default=5)
     parser.add_argument("--output", type=Path, required=True, help="New JSON file; never overwritten")
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if args.model == "stock" and (args.decode_conv is not None or args.decode_delta is not None):
+        parser.error("Backend overrides require --model vendored; omit them for stock")
+    return args
+
+
+def check_vendored_backends(model, expected):
+    """Check layer attributes, not executed kernel dispatch. Called before timing."""
+    configured = {}
+    for index, layer in enumerate(model.model.layers):
+        linear = getattr(layer, "linear_attn", None)
+        if linear is None:
+            continue
+        actual = {seam: getattr(linear, f"{seam}_backend", None) for seam in expected}
+        if actual != expected:
+            raise RuntimeError(f"Vendored layer {index} backend settings {actual}, expected {expected}")
+        configured[str(index)] = actual
+    if not configured:
+        raise RuntimeError("Expected vendored linear-attention layers; none found")
+    return configured
+
+
+def source_hashes(repo, model_name, backends):
+    """Hash local implementation files without importing custom GPU kernels."""
+    paths = [Path(__file__), Path(loading.__file__), Path(bench_utils.__file__)]
+    if model_name == "vendored":
+        paths.extend(Path(loading.__file__).with_name(name)
+                     for name in ("modeling_qwen3_5.py", "adapters.py"))
+        kernel_dir = repo / "src/trkernels/kernels/deltanet"
+        if backends["decode_conv"] == "trkernels":
+            paths.append(kernel_dir / "delta_net_fused_conv.py")
+        if backends["decode_delta"] == "trkernels":
+            paths.append(kernel_dir / "delta_net_recurrent.py")
+    return {str(path.resolve().relative_to(repo)): bench_utils.file_hash(path) for path in paths}
 
 
 def prepare_inputs(case, device):
@@ -125,6 +162,11 @@ def run_trial(model, prompt, decode):
 
 def main(argv=None):
     args = parse_args(argv)
+    backends = dict(bench_utils.STOCK_BACKENDS)
+    if args.model == "vendored":
+        backends.update(decode_conv=args.decode_conv or "causal_conv1d",
+                        decode_delta=args.decode_delta or "fla")
+    smoke_test = args.warmup_trials == 0
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with args.output.open("x"):
         pass
@@ -132,8 +174,11 @@ def main(argv=None):
         "report_version": 2, "status": "running", "complete": False,
         "created_utc": datetime.now(timezone.utc).isoformat(),
         "measurement": "fixed_token_replay", "model": args.model,
-        "smoke_test": False, "warmup_trials": args.warmup_trials,
-        "notice": "First-use compilation/initialization may be included; not a performance claim.",
+        "smoke_test": smoke_test, "warmup_trials": args.warmup_trials,
+        "measured_trials": args.trials, "backends": backends,
+        "backend_evidence": "configuration_only",
+        "notice": ("No warmup: first-use compilation/initialization may be included; smoke timing only."
+                   if smoke_test else "Warmups excluded; fixed-token replay, not generation or serving throughput."),
         "attention_selection": "automatic", "attention_mask": None,
         "dispatch_profiled": False, "cases": [],
     }
@@ -146,17 +191,22 @@ def main(argv=None):
             environment=bench_utils.environment(model_path),
             git_revision=subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip(),
             git_status=subprocess.check_output(["git", "status", "--short"], cwd=repo, text=True),
-            source_sha256={str(Path(path).resolve().relative_to(repo)): bench_utils.file_hash(path)
-                           for path in (__file__, loading.__file__, bench_utils.__file__)},
+            source_sha256=source_hashes(repo, args.model, backends),
         )
         tokenizer = AutoTokenizer.from_pretrained(model_path, local_files_only=True)
         cases = bench_utils.make_cases(tokenizer, args.prompt_lengths, args.decode_steps)
         report.update(tokenizer_class=type(tokenizer).__name__,
                       chat_template_applied=False, add_special_tokens=False)
-        print("Loading installed stock HF; automatic SDPA selection", flush=True)
-        model = loading.load_stock_model(model_path)
-        report.update(stock_bindings=bench_utils.stock_bindings(model),
-                      weight_check_passed=True, backends=bench_utils.STOCK_BACKENDS)
+        print(f"Loading {args.model} model; automatic SDPA selection", flush=True)
+        if args.model == "stock":
+            model = loading.load_stock_model(model_path)
+            report["stock_bindings"] = bench_utils.stock_bindings(model)
+        else:
+            model = loading.load_vendored_model(model_path, backends)
+            report["vendored_layer_backends"] = check_vendored_backends(model, backends)
+        report.update(weight_check_passed=True,
+                      model_class=f"{type(model).__module__}.{type(model).__qualname__}")
+        print("Backend settings (not profiled dispatch):", backends, flush=True)
 
         for case in cases:
             case_result = {
@@ -170,8 +220,10 @@ def main(argv=None):
             bench_utils.write_json(args.output, report)
             print("Experimental AOTriton:", report["environment"]["environment"].get(
                 "TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL"), flush=True)
-            print(f"SMOKE TEST: {len(case['prompt_ids'])} prompt tokens, {len(decode)} decode calls; {args.warmup_trials} warmup reps",
-                flush=True)
+            label = "SMOKE TEST" if smoke_test else "WARMED BENCHMARK"
+            print(f"{label} ({args.model}): {len(case['prompt_ids'])} prompt tokens, "
+                  f"{len(decode)} decode calls; {args.warmup_trials} warmups, {args.trials} measured trials",
+                  flush=True)
 
 
             for _ in range(args.warmup_trials):

@@ -101,16 +101,33 @@ def test_exact_replayed_sequence(bench):
         assert case["continuation_ids"] == list(source[length:length + 128])
 
 
-def test_stock_only_cli_and_positive_lengths(bench, tmp_path):
+def test_cli_defaults_and_positive_lengths(bench, tmp_path):
     args = bench.parse_args(["--output", str(tmp_path / "report.json"),
                              "--prompt-lengths", "128", "2048"])
     assert args.model == "stock" and args.prompt_lengths == [128, 2048]
     assert args.decode_steps == 128 and args.warmup_trials == 2 and args.trials == 5
-    for extra in (["--model", "vendored"], ["--decode-steps", "0"],
+    assert args.decode_conv is None and args.decode_delta is None
+    for extra in (["--model", "unknown"], ["--decode-steps", "0"],
                   ["--prompt-lengths", "128", "0"], ["--trials", "0"],
-                  ["--warmup-trials", "-1"]):
+                  ["--warmup-trials", "-1"],
+                  ["--model", "vendored", "--decode-conv", "torch"],
+                  ["--model", "vendored", "--decode-delta", "torch"]):
         with pytest.raises(SystemExit):
             bench.parse_args(["--output", "unused.json", *extra])
+
+
+@pytest.mark.parametrize("override", [
+    ["--decode-conv", "causal_conv1d"], ["--decode-conv", "trkernels"],
+    ["--decode-conv", "fla"],
+    ["--decode-delta", "fla"], ["--decode-delta", "trkernels"],
+])
+def test_stock_rejects_explicit_overrides_before_creating_output(bench, tmp_path, capsys, override):
+    output = tmp_path / "report.json"
+    with pytest.raises(SystemExit) as exc:
+        bench.main(["--output", str(output), *override])
+    assert exc.value.code == 2
+    assert "Backend overrides require --model vendored" in capsys.readouterr().err
+    assert not output.exists()
 
 
 def test_existing_report_preserved(bench, tmp_path):
@@ -197,6 +214,12 @@ def test_repeated_workloads_and_summaries(bench, cpu_runner, tmp_path,
                        "--trials", str(measured_count)]) == 0
     report = json.loads(output.read_text())
     assert report["complete"] and report["status"] == "completed"
+    assert not report["smoke_test"] and report["warmup_trials"] == 2
+    assert report["measured_trials"] == measured_count
+    assert report["model_class"].endswith(".FakeModel")
+    assert "stock_bindings" in report and "vendored_layer_backends" not in report
+    assert report["backends"] == bench.bench_utils.STOCK_BACKENDS
+    assert not any("kernels/deltanet/" in path for path in report["source_sha256"])
     assert len(report["cases"]) == 2
     assert len(cpu_runner.loads) == 1
     assert cpu_runner.prepared == ["prompt_3", "prompt_5"]
@@ -245,7 +268,9 @@ def test_zero_warmups_runs_only_measured_trials(bench, cpu_runner, tmp_path):
     output = tmp_path / "report.json"
     assert bench.main(["--output", str(output), "--prompt-lengths", "3",
                        "--decode-steps", "2", "--warmup-trials", "0", "--trials", "1"]) == 0
-    case = json.loads(output.read_text())["cases"][0]
+    report = json.loads(output.read_text())
+    assert report["smoke_test"] and report["warmup_trials"] == 0
+    case = report["cases"][0]
     assert case["warmup_trials"] == []
     assert len(case["measured_trials"]) == len(cpu_runner.model.caches) == 1
     assert case["summary"]["prefill"]["range_ms"] == 0
@@ -297,6 +322,87 @@ def test_completed_trials_saved_before_next_trial(bench, cpu_runner, monkeypatch
     assert bench.main(["--output", str(output), "--prompt-lengths", "3",
                        "--decode-steps", "2", "--warmup-trials", "1", "--trials", "2"]) == 0
     assert completed == 3
+
+
+def configure_fake_layers(model, backends):
+    # Two linear layers separated by full attention catch first-layer-only checks.
+    def linear():
+        return SimpleNamespace(linear_attn=SimpleNamespace(
+            **{f"{seam}_backend": value for seam, value in backends.items()}))
+
+    model.model = SimpleNamespace(layers=[linear(), SimpleNamespace(), linear()])
+
+
+@pytest.mark.parametrize("conv,delta", [
+    (None, None), ("causal_conv1d", "fla"), ("trkernels", "fla"),
+    ("causal_conv1d", "trkernels"), ("trkernels", "trkernels"), ("fla", "fla"),
+])
+def test_vendored_loading_configuration_and_sources(bench, cpu_runner, monkeypatch, tmp_path,
+                                                   conv, delta):
+    import hashlib
+
+    expected = {**bench.bench_utils.STOCK_BACKENDS,
+                "decode_conv": conv or "causal_conv1d", "decode_delta": delta or "fla"}
+    loads = []
+
+    def load_vendored(path, backends):
+        loads.append((path, dict(backends)))
+        configure_fake_layers(cpu_runner.model, backends)
+        return cpu_runner.model
+
+    def reject_stock_check(model):
+        pytest.fail("Vendored runs must not use stock binding checks")
+
+    monkeypatch.setattr(bench.loading, "load_vendored_model", load_vendored)
+    monkeypatch.setattr(bench.bench_utils, "stock_bindings", reject_stock_check)
+    cpu_runner.set_durations([(1, 2), (3, 4)])
+    output = tmp_path / "report.json"
+    args = ["--model", "vendored", "--output", str(output), "--prompt-lengths", "3", "5",
+            "--decode-steps", "2", "--warmup-trials", "0", "--trials", "1"]
+    if conv is not None:
+        args.extend(["--decode-conv", conv])
+    if delta is not None:
+        args.extend(["--decode-delta", delta])
+    assert bench.main(args) == 0
+    assert loads == [(Path("/fake/checkpoint"), expected)] and cpu_runner.loads == []
+    report = json.loads(output.read_text())
+    assert report["complete"] and report["model"] == "vendored"
+    assert report["model_class"].endswith(".FakeModel")
+    assert report["backends"] == expected
+    assert report["vendored_layer_backends"] == {"0": expected, "2": expected}
+    assert "stock_bindings" not in report
+    assert report["backend_evidence"] == "configuration_only" and not report["dispatch_profiled"]
+    assert [c["measured_trials"][0]["final_cache_length"] for c in report["cases"]] == [5, 7]
+    sources = report["source_sha256"]
+    assert "src/trkernels/models/qwen35/modeling_qwen3_5.py" in sources
+    assert "src/trkernels/models/qwen35/adapters.py" in sources
+    assert ("src/trkernels/kernels/deltanet/delta_net_fused_conv.py" in sources) == (conv == "trkernels")
+    assert ("src/trkernels/kernels/deltanet/delta_net_recurrent.py" in sources) == (delta == "trkernels")
+    repo = Path(__file__).resolve().parents[1]
+    for path, digest in sources.items():
+        assert digest == hashlib.sha256((repo / path).read_bytes()).hexdigest()
+
+
+@pytest.mark.parametrize("seam", ["prefill_conv", "prefill_delta", "decode_conv", "decode_delta"])
+def test_vendored_mismatch_stops_before_input_preparation(bench, cpu_runner, monkeypatch, tmp_path, seam):
+    def load_vendored(path, backends):
+        configure_fake_layers(cpu_runner.model, backends)
+        setattr(cpu_runner.model.model.layers[2].linear_attn, f"{seam}_backend", "wrong")
+        return cpu_runner.model
+
+    monkeypatch.setattr(bench.loading, "load_vendored_model", load_vendored)
+    output = tmp_path / "report.json"
+    assert bench.main(["--model", "vendored", "--output", str(output)]) == 1
+    report = json.loads(output.read_text())
+    assert report["status"] == "error" and not report["complete"]
+    assert "Vendored layer 2 backend settings" in report["error"]
+    assert report["cases"] == [] and cpu_runner.prepared == [] and cpu_runner.events == []
+
+
+def test_vendored_configuration_requires_linear_layers(bench):
+    model = SimpleNamespace(model=SimpleNamespace(layers=[SimpleNamespace()]))
+    with pytest.raises(RuntimeError, match="none found"):
+        bench.check_vendored_backends(model, bench.bench_utils.STOCK_BACKENDS)
 
 
 def test_verifier_keeps_shared_loader_names(bench):
