@@ -194,8 +194,38 @@ overwrite is performed. A return code of `null` means no child exit code was
 obtained, for example on interruption or launch failure.
 
 Keep output directories under `results/qwen35_benchmark/` so reports, manifests,
-and logs are covered by the existing Git ignore rule. Aggregate performance
-tables and speedup interpretation are a separate step.
+summaries, and logs are covered by the existing Git ignore rule.
+
+At completion, the driver also saves `summary.json` in the experiment directory.
+`build_summary` reads the completed child reports and aggregates their raw
+measured trials by configuration and prompt length. It excludes warmups and
+retains every completed measured trial, including slow ones. `summarize_trials`
+calculates the median and min/max phase durations; decode ms/token and tokens/s
+are derived from the median decode duration. Per-child summaries are not averaged.
+
+The version-1 summary contains experiment settings, completion counts, relative
+source-report paths with round numbers, and a `configurations` list. Each
+configuration contains its backend settings and `cases`, with:
+
+- `measured_trials`: number of measurements included.
+- `prefill` and `decode`: median seconds, median milliseconds, and min/max milliseconds.
+- Additional `decode` metrics: median ms/token, tokens/s, and min/max ms/token.
+- `speedup_vs`: prefill and decode ratios against `stock_default`,
+  `stock_experimental`, and `vendored_baseline`, computed as baseline median
+  duration divided by candidate median duration. Values above 1 mean faster.
+
+The summary is written using temporary-file replacement. Handled failures and
+interruptions also produce a summary of validated completed children, marked
+`complete: false`; speedups are `null` until the entire experiment completes.
+An abrupt kill or power loss can prevent this final write; existing child reports
+and manifest records remain the source data. Dry runs create no summary.
+Observed min/max ranges are not confidence intervals, and numeric speedup ratios
+alone do not establish a resolved performance improvement.
+
+`build_summary(manifest, output_dir)` and `save_summary(manifest, output_dir)` can
+also summarize existing version-2 manifests and version-3 child reports without
+launching models. The summary records the aggregation script hash separately
+from the original driver hash in the manifest. Raw reports are never rewritten.
 
 ### Output layout and input companions
 
@@ -210,6 +240,7 @@ timestamp collision. Dry runs print proposed paths but create nothing.
 results/qwen35_benchmark/
   test_2026-09-21_14-30-05.123456_PDT/
     manifest.json
+    summary.json
     stock_math/
       round_01.json
       round_01.inputs.json

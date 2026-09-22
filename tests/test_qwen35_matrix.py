@@ -37,12 +37,16 @@ def child_report(matrix, run, manifest):
     inputs = []
     for length in manifest["prompt_lengths"]:
         steps = manifest["decode_steps"]
+        scale = 1 + [config[0] for config in matrix.CONFIGURATIONS].index(run["configuration"])
         trial = {"prompt_tokens": length, "decode_calls": steps,
+                 "prefill_seconds": 2 * run["round"] * scale,
+                 "decode_seconds": 8 * run["round"] * scale,
                  "final_cache_length": length + steps, "final_logits_finite": True}
         inputs.append({"name": f"prompt_{length}", "prompt_ids": list(range(length)),
                        "continuation_ids": list(range(steps))})
         cases.append({"name": f"prompt_{length}", "prompt_tokens": length, "decode_calls": steps,
-                      "warmup_trials": [dict(trial) for _ in range(manifest["warmup_trials"])],
+                      "warmup_trials": [dict(trial, prefill_seconds=900, decode_seconds=9000)
+                                        for _ in range(manifest["warmup_trials"])],
                       "measured_trials": [trial], "summary": {"num_measured_trials": 1}})
     return {
         "report_version": 3, "status": "completed", "complete": True, "model": run["model"],
@@ -101,6 +105,8 @@ def install_simulated_children(matrix, monkeypatch, output_dir, fault=None):
                 report["cases"][0]["prompt_tokens"] += 1
             elif fault == "trials":
                 report["cases"][0]["measured_trials"] = []
+            elif fault == "duration":
+                report["cases"][0]["measured_trials"][0]["decode_seconds"] = -1
             elif fault == "missing_inputs":
                 Path(current["inputs"]).unlink()
             elif fault == "altered_inputs":
@@ -150,11 +156,36 @@ def test_default_schedule_and_successful_simulated_execution(matrix, checkpoint,
         assert run["inputs_sha256"] == manifest["inputs_sha256"]
         assert Path(run["log"]).read_text() == "simulated stdout and stderr\n"
     assert os.environ[matrix.EXPERIMENTAL_FLAG] == "1"
+    summary = json.loads((output / "summary.json").read_text())
+    assert summary["summary_version"] == 1 and summary["complete"]
+    assert summary["status"] == "completed"
+    assert summary["completed_runs"] == summary["expected_runs"] == 35
+    assert summary["inputs_sha256"] == manifest["inputs_sha256"]
+    assert summary["created_at"] == manifest["created_at"]
+    assert not summary["warmups_included"]
+    assert not (output / "summary.json.tmp").exists()
+    for scale, group in enumerate(summary["configurations"], 1):
+        assert group["configuration"] == matrix.CONFIGURATIONS[scale - 1][0]
+        assert [report["round"] for report in group["reports"]] == [1, 2, 3, 4, 5]
+        assert all((output / report["path"]).is_file() and not Path(report["path"]).is_absolute()
+                   for report in group["reports"])
+        assert [case["prompt_tokens"] for case in group["cases"]] == [128, 2048]
+        for case in group["cases"]:
+            assert case["measured_trials"] == 5
+            assert case["prefill"] == {"median_seconds": 6 * scale, "median_ms": 6000 * scale,
+                                       "min_ms": 2000 * scale, "max_ms": 10000 * scale}
+            assert case["decode"]["median_seconds"] == 24 * scale
+            assert case["decode"]["median_ms_per_token"] == 24000 * scale / 128
+            assert case["decode"]["tokens_per_second"] == 128 / (24 * scale)
+            for baseline, multiplier in (("stock_default", 1), ("stock_experimental", 2),
+                                         ("vendored_baseline", 3)):
+                assert case["speedup_vs"][baseline] == {"prefill": multiplier / scale,
+                                                       "decode": multiplier / scale}
 
 
 @pytest.mark.parametrize("fault", ["exit", "interrupt", "missing", "invalid_json", "incomplete",
                                   "flag", "backend", "workload", "trials", "missing_inputs",
-                                  "altered_inputs", "case_name", "input_count", "different_ids"])
+                                  "altered_inputs", "case_name", "input_count", "different_ids", "duration"])
 def test_failure_preserves_completed_outputs_and_stops(matrix, checkpoint, tmp_path, monkeypatch, fault):
     output = tmp_path / "matrix" / matrix.reports.experiment_name(matrix.reports.pacific_now())
     calls = install_simulated_children(matrix, monkeypatch, output, fault)
@@ -172,6 +203,13 @@ def test_failure_preserves_completed_outputs_and_stops(matrix, checkpoint, tmp_p
         assert json.loads(Path(run["output"]).read_text())["complete"]
         assert Path(run["log"]).exists()
     assert {sig: signal.getsignal(sig) for sig in handlers} == handlers
+    summary = json.loads((output / "summary.json").read_text())
+    assert summary["status"] == expected_status and not summary["complete"]
+    assert summary["completed_runs"] == 2 and summary["expected_runs"] == 7
+    assert len(summary["configurations"]) == 2
+    for group in summary["configurations"]:
+        assert len(group["reports"]) == 1
+        assert all(case["measured_trials"] == 1 and case["speedup_vs"] is None for case in group["cases"])
 
 
 def test_dry_run_creates_nothing_and_launches_nothing(matrix, checkpoint, tmp_path, monkeypatch, capsys):
@@ -275,6 +313,44 @@ def test_import_does_not_load_gpu_modules(matrix):
     code = ("import runpy, sys; runpy.run_path(sys.argv[1]); "
             "assert 'torch' not in sys.modules; assert 'bench_qwen35' not in sys.modules")
     subprocess.run([sys.executable, "-c", code, matrix.__file__], check=True)
+
+
+def test_even_trial_median_and_throughput_arithmetic(matrix):
+    trials = [{"prefill_seconds": p, "decode_seconds": d}
+              for p, d in zip([1, 3, 5, 7], [2, 4, 10, 20])]
+    summary = matrix.summarize_trials(trials, 14)
+    assert summary["measured_trials"] == 4
+    assert summary["prefill"]["median_seconds"] == 4
+    assert summary["decode"] == {
+        "median_seconds": 7, "median_ms": 7000, "min_ms": 2000, "max_ms": 20000,
+        "median_ms_per_token": 500, "tokens_per_second": 2,
+        "min_ms_per_token": 2000 / 14, "max_ms_per_token": 20000 / 14,
+    }
+
+
+def test_first_child_failure_produces_empty_partial_summary(matrix, checkpoint, tmp_path, monkeypatch):
+    output = tmp_path / "matrix" / matrix.reports.experiment_name(matrix.reports.pacific_now())
+    monkeypatch.setattr(matrix, "run_child", lambda run: 9)
+    assert matrix.main(["--output-root", str(output.parent)]) == 1
+    summary = json.loads((output / "summary.json").read_text())
+    assert not summary["complete"] and summary["completed_runs"] == 0
+    assert summary["configurations"] == []
+
+
+def test_summary_write_failure_preserves_reports(matrix, checkpoint, tmp_path, monkeypatch):
+    output = tmp_path / "matrix" / matrix.reports.experiment_name(matrix.reports.pacific_now())
+    install_simulated_children(matrix, monkeypatch, output)
+
+    def fail(*args):
+        raise OSError("disk failure")
+
+    monkeypatch.setattr(matrix, "save_summary", fail)
+    assert matrix.main(["--output-root", str(output.parent), "--rounds", "1"]) == 1
+    manifest = json.loads((output / "manifest.json").read_text())
+    assert manifest["summary_error"] == "OSError: disk failure"
+    assert manifest["status"] == "error" and not manifest["complete"]
+    assert all(run["status"] == "completed" and Path(run["output"]).is_file()
+               for run in manifest["runs"])
 
 
 @pytest.mark.parametrize("signum", [signal.SIGINT, signal.SIGTERM])
