@@ -29,3 +29,7 @@ conv_kernel_math.md
 # Local model benchmark runs and scratch output.
 /results/qwen35_benchmark*/
 /results/dump
+
+# Local one-off diagnostics; reports remain under results/.
+/test_scripts/
+dflash_checklist.md
