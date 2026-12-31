@@ -25,13 +25,35 @@ SwiGLU, attention, and vector addition.
 
 ## Measurements
 
-**Single-token recurrence.** At batch 64, the custom kernel reached **465.4 GB/s**
-of effective bandwidth versus **460.6 GB/s** for tuned FLA. At batch 32,
-the custom kernel reached 396.2 GB/s versus 402.5 GB/s for FLA.
-These are medians of three rounds at Qwen3.5 dimensions with eight warps,
-eight value columns per tile, and in-kernel Q/K normalization disabled for both.
+### Single-token recurrence
 
-**Full-model decode.** With the same model code and attention settings, switching
+The custom kernel's median effective bandwidth was **within 2% of FLA** at
+every power-of-two batch size from 1 to 64. At batch 64 it reached
+**439.4 GB/s**, or 70.4% of the RX 7800 XT's 624 GB/s theoretical peak.
+
+| Batch size | Custom (GB/s) | FLA (GB/s) | Difference vs. FLA |
+|---:|---:|---:|---:|
+| 1 | 198.8 | 200.2 | −0.70% |
+| 2 | 247.2 | 242.6 | +1.88% |
+| 4 | 275.1 | 278.6 | −1.23% |
+| 8 | 283.5 | 286.7 | −1.10% |
+| 16 | 299.4 | 297.2 | +0.75% |
+| 32 | 375.8 | 377.6 | −0.46% |
+| 64 | 439.4 | 433.7 | +1.31% |
+
+FLA 0.5.2 fixes `num_warps=1` for its recurrent Gated DeltaNet kernel.
+After a [manual warp sweep](scripts/bench_delta_net_recurrent.py), we launched
+both kernels directly with eight warps and eight value columns per tile.
+Both used the same synthetic BF16 inputs and FP32 state at Qwen3.5 dimensions,
+with in-kernel Q/K normalization disabled.
+
+The table reports medians over [30 paired rounds](results/gdn_recurrent_pairs.csv)
+per batch size. Each round shuffled the batch sizes and alternated which kernel
+ran first at each size. Percentages use the unrounded bandwidth medians.
+
+### Full-model decode
+
+With the same model code and attention settings, switching
 both decode operations to the custom kernels reduced median time per token by
 **0.52%** at 128 prompt tokens and **0.46%** at 2,048 in this run.
 
@@ -42,12 +64,25 @@ both decode operations to the custom kernels reduced median time per token by
 | causal-conv1d | Triton (custom) | 34.364 ms | 37.027 ms |
 | Triton (custom) | Triton (custom) | 34.343 ms | 36.978 ms |
 
-All four rows use the adapted BF16 model at batch size 1, with experimental AOTriton
-enabled. Prefill uses causal-conv1d and FLA throughout. Each trial replays 128
-fixed tokens after prefill, excluding sampling and tokenization. The table shows
-medians over five shuffled rounds with two warmups per workload.
-[Per-trial timings](results/qwen35_decode.csv) cover all seven configurations,
-including stock Transformers with the experimental flag off and on.
+All four rows use the adapted (`vendored`) BF16 model at batch size 1 with
+`TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL=1`. Prefill uses causal-conv1d and
+FLA throughout. The model calls FLA through its standard API with default
+launch settings. Each trial replays 128 fixed tokens after prefill, excluding
+sampling and tokenization. The table shows medians over five shuffled rounds
+with two warmups per workload.
+
+The [benchmark driver](scripts/bench_qwen35_matrix.py) controls two settings independently.
+
+- `--model` selects the installed Transformers implementation (`stock`) or
+  the adapted copy in this repository (`vendored`).
+- `TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL` affects PyTorch's choice of
+  scaled dot product attention backend in the full attention layers.
+  In a [separate stock-model audit](scripts/audit_qwen35_stock_backends.py),
+  PyTorch selected the math backend with the flag unset and FlashAttention
+  with it set to `1`.
+
+The [per-trial timings](results/qwen35_decode.csv) include both stock settings
+and five vendored configurations with the flag set to `1`.
 
 ## Running the checks
 
@@ -56,13 +91,13 @@ The benchmark used Python 3.12, ROCm 7.2.4, PyTorch 2.9.1, Triton 3.5.1,
 FLA 0.5.2, causal-conv1d 1.7.0, and Transformers 5.14.1.
 The [environment snapshot](requirements-trkernels.txt) records the builds.
 
-Run the kernel checks and bandwidth benchmark from the repository root.
+Run the kernel checks and a single warp sweep from the repository root.
 
 ```bash
 export PYTHONPATH="$PWD/src${PYTHONPATH:+:$PYTHONPATH}"
 python -m pytest -q tests/test_fla_parity.py \
   tests/test_delta_net_recurrent.py tests/test_delta_net_fused_conv.py
-python scripts/bench_delta_net_recurrent.py --batch 8 32 64
+python scripts/bench_delta_net_recurrent.py --batch 1 2 4 8 16 32 64
 ```
 
 For the model comparison, point to a local Qwen3.5-4B checkpoint containing
