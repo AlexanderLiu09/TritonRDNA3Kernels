@@ -19,8 +19,8 @@ The final section runs a normal bf16/fp16 decode step and reports the effect of
 switching only the normalization location within each recurrent backend.
 
 Run:
-    ~/venvs/trkernels/bin/python scripts/diagnose_qwen35_qk_normalization.py
-    ~/venvs/trkernels/bin/python scripts/diagnose_qwen35_qk_normalization.py \
+    python scripts/diagnose_qwen35_qk_normalization.py
+    python scripts/diagnose_qwen35_qk_normalization.py \
         --dtype bf16 fp16 --seeds 0 1 2 3 --warps 1 2 4 8
 """
 

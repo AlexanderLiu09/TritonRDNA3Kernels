@@ -19,7 +19,7 @@ Ns = [513, 1022, 2048]
 d_ks = [64, 128]
 d_vs = [64, 128]
 
-# Phase 4a design-selection sweep. The primary cases use the aligned
+# Design-selection sweep. The primary cases use the aligned
 # Qwen3.5-4B core shape H=32, d_k=d_v=128. The first three cases isolate chunk
 # size, while the final three cover sequence-length and batch-size scaling.
 LINEAR_ATTENTION_BENCHMARK_CASES = [
@@ -324,7 +324,7 @@ if __name__ == "__main__":
     parser.add_argument("--dtype", choices=["fp16", "bf16", "both"],
                         default="bf16")
     parser.add_argument("--sweep", action="store_true",
-                        help="run the Phase 4a Qwen-shaped smoke sweep")
+                        help="run the Qwen-shaped smoke sweep")
     parser.add_argument("--warmup", type=int, default=25,
                         help="do_bench warmup time in milliseconds")
     parser.add_argument("--rep", type=int, default=100,

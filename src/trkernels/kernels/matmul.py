@@ -55,7 +55,7 @@ def matmul(a: torch.Tensor, b: torch.Tensor,
         a: left operand, shape (M, K).
         b: right operand, shape (K, N).
         BLOCK_M, BLOCK_N, BLOCK_K: tile sizes. Defaults are conservative for the
-            tighter RDNA3 LDS budget (plan.md section 1.5); re-tune in Phase 6.
+            RDNA3 LDS budget.
 
     Returns:
         out: a @ b, shape (M, N), same dtype as a.

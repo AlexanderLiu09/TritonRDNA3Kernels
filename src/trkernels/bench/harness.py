@@ -1,10 +1,7 @@
 """Benchmark harness for RDNA3 Triton kernels.
 
-A thin, reviewable wrapper around ``triton.testing.do_bench``. The two facts
-that this module exists to get right (see CLAUDE.md and plan.md section 4.3):
-
-1. ``do_bench`` returns MILLISECONDS, not seconds.
-2. Decimal units only: GB is 1e9 bytes, TFLOP is 1e12 flops. No powers of two.
+Triton returns latency in milliseconds. Throughput uses decimal units
+of 1e9 bytes per GB and 1e12 operations per TFLOP.
 
 Throughput is derived, never timed differently from the latency: GB/s and
 TFLOP/s are computed from the same single ``ms`` number, so they cannot drift.
@@ -19,14 +16,13 @@ from dataclasses import dataclass
 from typing import Callable, Optional, Sequence
 
 # --------------------------------------------------------------------------- #
-# Peak HBM bandwidth anchor, derived from the GDDR6 spec (plan.md section 1.6).
+# Peak memory bandwidth derived from the GDDR6 specification.
 #
 #   bandwidth = per_pin_data_rate * bus_width / 8
 #
 # RX 7800 XT: GDDR6 at 19.5 Gbps effective per pin on a 256-bit bus, giving
 #   19.5e9 bits/s/pin * 256 pins / 8 bits/byte = 6.24e11 bytes/s = 624 GB/s.
-# Memory-bound kernels are reported as a fraction of this (plan.md section 1.6,
-# section 3 Phase 0). Decimal GB (1e9) per the benchmark conventions.
+# Memory-bound kernels report the fraction of this peak.
 # --------------------------------------------------------------------------- #
 GDDR6_DATA_RATE_GBPS = 19.5          # effective gigabits/s per pin
 MEMORY_BUS_WIDTH_BITS = 256          # Navi 32 / RX 7800 XT memory bus
@@ -58,9 +54,7 @@ class BenchResult:
     def spilling(self) -> bool:
         """True when the compiler spilled registers to scratch memory.
 
-        On RDNA3 wave32 a nonzero spill count dominates every other effect worth
-        tuning, so this is the first thing to check before attributing a
-        slowdown to anything else (results/transpose_study.md section 1).
+        Check spills before attributing a slowdown to other launch settings.
         """
         return bool(self.n_spills)
 
@@ -143,7 +137,7 @@ def benchmark(
         bytes_moved: total bytes read+written by one call. If given, the result
             carries ``gb_s`` and ``pct_peak``. Count every load and store
             (e.g. vector_add over n fp32 elements moves ``3 * n * 4`` bytes:
-            read x, read y, write out -- plan.md Phase 0 metric).
+            read x, read y, write out).
         flops: total floating-point ops per call. If given, the result carries
             ``tflop_s`` (e.g. a matmul does ``2 * M * N * K``).
         kernel: where to read ``n_regs`` / ``n_spills`` / ``lds_bytes`` from.

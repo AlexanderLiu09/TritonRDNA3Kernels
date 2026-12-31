@@ -1,13 +1,7 @@
 """Pin down exactly what FLA's Gated DeltaNet kernels compute.
 
-This is the gate for Phase 0 of ``deltanet_plan.md``. The headline claim of that
-plan is "beat FLA's ``fused_recurrent_gated_delta_rule`` on RDNA3". That claim is
-only meaningful if our kernel computes the *same function* FLA does, so before
-measuring anything we establish that our fp32 reference in ``gdn_oracles.py`` and
-FLA's Triton kernels agree.
-
-Every convention below is resolved by direct comparison against a running kernel,
-not by reading FLA's source and trusting it:
+Compare the FP32 references in ``gdn_oracles.py`` against FLA's Triton
+kernels. The tests check the following conventions.
 
 1. Whether the output read is post-write, ``o_t = q_t S_t``, or pre-write,
    ``o_t = q_t S_{t-1}``. :func:`test_read_convention_is_post_write` decides this
@@ -20,12 +14,7 @@ not by reading FLA's source and trusting it:
 5. What ``state_v_first`` does to the state's axis order.
 6. How grouped-query sharing maps 16 key heads onto 32 value heads.
 
-A failure in this file means our understanding of the target is wrong, and every
-downstream benchmark is measuring the wrong thing. It is deliberately the first
-thing to run.
-
-FLA is an optional dependency here. It is installed in the ``trkernels`` venv but
-not in ``sam-poc``, so every test skips cleanly when it is absent.
+Tests requiring FLA skip when it is unavailable.
 """
 
 import os
@@ -61,10 +50,7 @@ RECURRENT_STATE_TOL = 1e-4
 # The chunkwise path is the documented exception. It downcasts the WY factors to
 # 16 bits for its matmuls, so unlike the recurrent path its state error does
 # track the input dtype: measured 7e-7 at fp32, 3e-4 at fp16, and 3e-3 at bf16,
-# roughly 100x the recurrent path at the same dtype. That is precision, not a
-# different function, which the fp32 row proves. It is also why
-# deltanet_plan.md's warning about error compounding across 24 GDN layers is
-# aimed at the prefill path rather than at decode.
+# roughly 100x the recurrent path at the same dtype.
 
 requires_gpu = pytest.mark.skipif(
     not torch.cuda.is_available(), reason="No ROCm/cuda device detected"
@@ -84,11 +70,7 @@ def _fla_or_skip():
             fused_recurrent_gated_delta_rule,
         )
     except ImportError as exc:
-        pytest.skip(
-            "flash-linear-attention is not importable in this interpreter "
-            f"({exc}). It is installed in the `trkernels` venv; `sam-poc` does "
-            "not have it."
-        )
+        pytest.skip(f"flash-linear-attention is unavailable ({exc}).")
     return fused_recurrent_gated_delta_rule, fused_recurrent_delta_rule, chunk_gated_delta_rule
 
 
@@ -198,8 +180,7 @@ def test_read_convention_is_post_write():
     assert torch.allclose(got, post_write, atol=1e-4), (
         f"FLA returned {got.tolist()}. Expected the post-write read "
         f"{post_write.tolist()}; the pre-write read would be {pre_write.tolist()}. "
-        "If this fails, gdn_oracles.py and deltanet_plan.md section 3 both have "
-        "the convention backwards and the chunkwise tril must become strict."
+        "Check the read convention and triangular mask in gdn_oracles.py."
     )
 
 
@@ -371,11 +352,7 @@ def test_gqa_head_sharing_matches_oracle(dtype):
 @pytest.mark.parametrize("dtype", DTYPES)
 @pytest.mark.parametrize("batch", [1, 4])
 def test_qwen35_decode_step_matches_oracle(batch, dtype):
-    """A single decode step at the exact Qwen3.5 dimensions.
-
-    This is the shape the Phase 1 kernel has to get right, so it gets its own
-    test rather than living inside a parametrized sweep.
-    """
+    """A single decode step at the exact Qwen3.5 dimensions."""
     fused_recurrent_gated, _, _ = _fla_or_skip()
     x = _make_inputs(
         batch, 1, qwen35.N_K_HEADS, qwen35.N_V_HEADS, qwen35.D_K, qwen35.D_V, dtype, seed=29
@@ -400,10 +377,6 @@ def test_qwen35_decode_step_matches_oracle(batch, dtype):
 @pytest.mark.parametrize("T", [64, 129, 513])
 def test_chunk_matches_fused_recurrent(T, dtype):
     """FLA's prefill and decode paths agree with each other and with the oracle.
-
-    This is the property ``deltanet_plan.md`` Phase 2 relies on: a chunkwise
-    prefill and a looped recurrent prefill compute the same function, so a naive
-    prefill can be swapped in without changing results.
 
     The chunkwise path is held to a looser, dtype-scaled state tolerance than the
     recurrent path. See the comment on :data:`RECURRENT_STATE_TOL` for the

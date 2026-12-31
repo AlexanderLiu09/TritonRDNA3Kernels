@@ -4,14 +4,9 @@ These are the ground truth the Triton decode kernel is graded against. They are
 written for clarity, not speed: everything runs in fp32, the erase matrix is
 formed explicitly, and the recurrence is a plain Python loop over tokens.
 
-This module is deliberately **not** named ``test_*`` so pytest does not collect
-it, matching the convention already used by ``legacy_bhtd_delta_net_oracles.py``.
-
 Layout
 ------
-``(B, T, H, d)`` throughout, the layout this repo migrated to in commit
-``ae519db``. That is also exactly FLA's layout for the gated delta rule ops, so
-no adapter is needed in either direction:
+The references use FLA's ``(B, T, H, d)`` layout.
 
 - ``q``, ``k``: ``(B, T, H, d_k)``
 - ``v``: ``(B, T, HV, d_v)``
@@ -45,7 +40,6 @@ against FLA in ``test_fla_parity.py`` rather than assumed:
 
 1. **The read is post-write.** Token ``t`` reads the state that already includes
    its own write, ``o_t = q_t S_t``, not ``q_t S_{t-1}``. This matches
-   ``legacy_bhtd_delta_net_oracles.py``, ``deltanet_plan.md`` section 3, and
    FLA's own ``naive_recurrent_gated_delta_rule``. It is also why the chunkwise
    form uses ``tril`` **including** the diagonal.
 2. **The gate decays the transition, not the fresh write.** ``alpha_t`` multiplies
@@ -223,10 +217,7 @@ def delta_net_decode_oracle(
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Run a single (Gated) DeltaNet decode step.
 
-    This is :func:`gated_delta_net_recurrent_oracle` specialized to ``T = 1``. It
-    exists under its own name because decode is the regime the headline
-    tokens-per-second number is measured in, and because it is the direct
-    reference for the Phase 1 Triton kernel.
+    Specialize :func:`gated_delta_net_recurrent_oracle` to ``T = 1``.
 
     Args:
         q: Query, ``(B, 1, H, d_k)``.
@@ -264,15 +255,8 @@ def gdn_recurrent_prefill_oracle(
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Prefill a prompt by looping the single-token decode step over it.
 
-    This is Phase 2a of ``deltanet_plan.md``: the simple prefill that unblocks
-    running a whole model without needing the chunkwise kernel. It carries the
-    state forward one token at a time, so it is slow, but it is numerically the
-    same function as the chunkwise form and needs no triangular solve.
-
-    Its purpose in the test suite is to make the plan's claim that the two
-    prefills are "numerically identical" checkable rather than asserted: this
-    function and :func:`gated_delta_net_recurrent_oracle` take different code
-    paths to the same answer, so agreement between them is a real signal.
+    Carry the state forward one token at a time to check that repeated
+    decode steps agree with a single recurrent pass over the prompt.
 
     Args:
         q: Queries, ``(B, T, H, d_k)``.

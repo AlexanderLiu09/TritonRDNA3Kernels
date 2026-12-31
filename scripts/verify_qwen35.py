@@ -1,15 +1,14 @@
 #!/usr/bin/env python
 """Capture stock HF once, then compare fixed-token candidate runs against it.
 
-Examples (run from the repository with ~/venvs/trkernels/bin/python):
-    scripts/verify_qwen35.py --self-test
-    scripts/verify_qwen35.py capture --reference-dir results/qwen35_reference
-    scripts/verify_qwen35.py compare --reference-dir results/qwen35_reference
+Examples from the repository root
+    python scripts/verify_qwen35.py --self-test
+    python scripts/verify_qwen35.py capture --reference-dir results/qwen35_reference
+    python scripts/verify_qwen35.py compare --reference-dir results/qwen35_reference
 
 Capture and compare load one full model onto GPU 0. Self-test uses CPU only.
 There is no sampling, generation loop, monkeypatching, profiling, or timing.
-The existing stock audit establishes SDPA math; capture preserves HF dispatch
-and records its settings without claiming to re-observe the selected kernel.
+Capture preserves the installed model’s attention settings.
 Comparison reports KL(stock || candidate) in nats and cache differences as
 diagnostics, without numerical acceptance thresholds. Exit 0 means the run
 completed with valid shapes/dtypes and finite values, not numerical equality.

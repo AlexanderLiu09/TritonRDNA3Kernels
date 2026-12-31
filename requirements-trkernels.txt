@@ -1,7 +1,13 @@
+# Benchmark environment snapshot (Python 3.12). Use for version reference only.
+# Local wheels, recorded separately to preserve the ROCm builds and hashes.
+# causal_conv1d-1.7.0-cp312-cp312-linux_x86_64.whl#sha256=7da9a269d088954bbfaf337d5cfaf715edfc93fb8c27c813dee15c75c0b9af0b
+# torch-2.9.1+rocm7.2.1.lw.gitff65f5bc-cp312-cp312-linux_x86_64.whl#sha256=fb45ace0a27e9f0d0e3c4c6efd8932162743f8376f2aa4752a4d31ef5a1bd3d7
+# torchvision-0.24.0+rocm7.2.1.gitb919bd0c-cp312-cp312-linux_x86_64.whl#sha256=d5fca8cda173235a3b7434baeebe04c3ebffec3c6fc191e79aa8aa300633f2c9
+# triton-3.5.1+rocm7.2.1.gita272dfa8-cp312-cp312-linux_x86_64.whl#sha256=07787af1d28c273852f897bfeaa7bca29f2fa4a13ca0f28f535832b240ce7016
+
 annotated-doc==0.0.5
 anyio==4.14.2
 asttokens==3.0.2
-causal-conv1d @ file:///home/alexander/wheels/causal_conv1d-1.7.0-cp312-cp312-linux_x86_64.whl#sha256=7da9a269d088954bbfaf337d5cfaf715edfc93fb8c27c813dee15c75c0b9af0b
 certifi==2026.7.22
 click==8.4.2
 contourpy==1.3.3
@@ -56,13 +62,9 @@ six==1.17.0
 stack-data==0.6.3
 sympy==1.14.0
 tokenizers==0.22.2
-torch @ file:///home/alexander/wheels/torch-2.9.1%2Brocm7.2.1.lw.gitff65f5bc-cp312-cp312-linux_x86_64.whl#sha256=fb45ace0a27e9f0d0e3c4c6efd8932162743f8376f2aa4752a4d31ef5a1bd3d7
-torchvision @ file:///home/alexander/wheels/torchvision-0.24.0%2Brocm7.2.1.gitb919bd0c-cp312-cp312-linux_x86_64.whl#sha256=d5fca8cda173235a3b7434baeebe04c3ebffec3c6fc191e79aa8aa300633f2c9
 tqdm==4.70.0
 traitlets==5.16.1
 transformers==5.14.1
-triton @ file:///home/alexander/wheels/triton-3.5.1%2Brocm7.2.1.gita272dfa8-cp312-cp312-linux_x86_64.whl#sha256=07787af1d28c273852f897bfeaa7bca29f2fa4a13ca0f28f535832b240ce7016
--e git+https://github.com/AlexanderLiu09/TritonRDNA3Kernels.git@e1a99d4582a3b5355777189e8dd1cc82e7c8127b#egg=triton_rdna3_kernels
 typer==0.27.1
 typing_extensions==4.16.0
 wcwidth==0.8.2

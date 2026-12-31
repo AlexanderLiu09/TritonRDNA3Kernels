@@ -140,7 +140,7 @@ def flash_attention_fwd(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, causa
             For decode with a KV cache, pass causal=False because the cache
             contains only valid past and current keys.
         BLOCK_r, BLOCK_c: query-row and key-col tile sizes. Defaults are
-            conservative for the RDNA3 LDS budget; re-tune in Phase 6.
+            conservative for the RDNA3 LDS budget.
 
     Returns:
         out: attention output, shape (B, H, N_q, d_v), same dtype as v.

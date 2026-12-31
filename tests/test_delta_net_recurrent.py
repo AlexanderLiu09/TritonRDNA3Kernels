@@ -1,10 +1,7 @@
 """Tests for the recurrent (Gated) DeltaNet kernel.
 
-Phase 1 of `deltanet_plan.md`, the kernel that owns the headline decode
-tokens-per-second number. The kernel under test is
-`src/trkernels/kernels/deltanet/delta_net_recurrent.py`: an in-kernel loop over
-T with the state slice held in registers, so the same kernel serves decode
-(T = 1) and the Phase 2a recurrent prefill (T = prompt length).
+The kernel holds a state tile in registers across tokens, supporting both
+decode (T = 1) and recurrent prefill (T = prompt length).
 
 What the kernel has to match
 ----------------------------
@@ -32,31 +29,6 @@ Target shapes come from `trkernels.utils.qwen35`: `d_k = d_v = 128`, 16 key and
 query heads against 32 value heads, so `q` and `k` are `(B, T, 16, 128)`, `v` is
 `(B, T, 32, 128)`, `beta` and `g` are `(B, T, 32)`, and the state is
 `(B, 32, 128, 128)` in fp32.
-
-What to measure it against
---------------------------
-`scripts/bench_gdn_baseline.py` prints FLA's numbers on this card. Two of them
-matter before optimizing anything:
-
-1. Kernel dispatch costs about 7 microseconds per launch on the native Ubuntu
-   boot (about 14 on WSL2), which is 35% of the wall time of a batch-1 decode
-   step. The body-only headroom is smaller still: the step must move about
-   4.22 MB (state read plus write), worth 9.2 us even at the best bandwidth
-   this kernel has demonstrated, so the wall floor is about 16.6 us against
-   21.4 measured. A batch-1 rewrite is bounded near 1.3x, and the measured
-   body already sits at its byte floor for the bandwidth it achieves. Batch-1
-   wins come from fewer launches and fewer bytes; judge body quality at batch
-   8 and up (`results/phase0_native_rerun.md` section 7).
-2. With dispatch subtracted, FLA's kernel body runs near 50% of the 624 GB/s
-   anchor at batch 1. It is not, however, fully tuned: FLA hardcodes
-   `num_warps=1`, and `num_warps=4` is worth up to 1.25x at large batch,
-   visible from batch 2 up and confirmed on both boots
-   (`scripts/bench_fla_gdn_sweep.py`). `BV=8` and `num_stages=3` are already
-   right.
-
-So judge a new kernel on the dispatch-subtracted work column, judge end-to-end
-decode on launch count rather than per-launch efficiency, and beat the tuned
-FLA configuration rather than its default.
 """
 
 import os

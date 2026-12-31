@@ -1,18 +1,6 @@
 """Target-model shape constants for Qwen3.5, in one place.
 
-Every DeltaNet bench and test imports its dimensions from here so that no shape
-is ever retyped. Retyping is how the two head dimensions in this model get
-confused, which is the single easiest mistake to make (see the warning below).
-
-Provenance
-----------
-These were read directly from the locally cached GGUF, not from a blog post::
-
-    import sys; sys.path.insert(0, "/home/alexander/llama.cpp/gguf-py")
-    from gguf import GGUFReader
-    r = GGUFReader("~/models/qwen3.5-9b/Qwen3.5-9B-Q8_0.gguf")
-    for f in r.fields.values():
-        print(f.name, "=", f.contents())
+The shape constants below come from the Qwen3.5-9B Q8_0 GGUF metadata.
 
 The architecture identifies itself as ``general.architecture = qwen35``. GGUF
 maps the Gated DeltaNet parameters into its generic ``ssm.*`` namespace, so the
@@ -60,10 +48,7 @@ internally, so a wrapper does not need to repeat the key heads itself.
 Which numbers are 9B-specific
 -----------------------------
 ``HIDDEN_SIZE`` is the 9B value. Everything else in the GDN block (head counts,
-head dimension, conv width) is shared with the 4B, corroborated independently by
-the ``config.json`` inspection recorded in ``plan.md`` section 3, Phase 5. The
-GDN kernels only ever see head counts and head dimensions, never the hidden size,
-so the 4B and 9B present the identical kernel-level problem.
+head dimension, conv width) matches the Qwen3.5-4B configuration.
 """
 
 from __future__ import annotations
@@ -116,8 +101,7 @@ ATTN_N_Q_HEADS = 16
 ATTN_N_KV_HEADS = 4
 ATTN_HEAD_DIM = 256
 
-# Dtype policy, matching plan.md section 3 Phase 5: projected activations are
-# 16-bit, the recurrent state accumulates in fp32.
+# Projected activations use BF16 and the recurrent state accumulates in FP32.
 ACT_DTYPE = torch.bfloat16
 STATE_DTYPE = torch.float32
 

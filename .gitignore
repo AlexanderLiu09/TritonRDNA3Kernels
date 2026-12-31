@@ -1,35 +1,37 @@
-**/__pycache__/
+# Python environments, builds and caches
 .venv/
 venv/
-RESOURCES.md
-.vscode/
-src/test.ipynb
+__pycache__/
 *.py[cod]
-build/
-dist/
-.ipynb_checkpoints/
 *.egg-info/
 .pytest_cache/
-notebooks/scratch.ipynb
-**/.claude/
-# local characterization writeup, not committed
-w4a16_characterization.md
-# notebooks/Triton-Puzzles.ipynb
-migration.sh
-results/rocprof_smoke/
+.ipynb_checkpoints/
+build/
+dist/
+
+# Local development and profiling
+.vscode/
+.claude/
 .rocprofv3/
-/scratch
-conv_kernel_math.md
-# Local verification checkpoints and generated reports (tracked results stay tracked).
-/results/qwen35_reference*/
+/AGENTS.md
+/CLAUDE.md
+/RESOURCES.md
+/conv_kernel_math.md
+/dflash_checklist.md
+/w4a16_characterization.md
+/migration.sh
+/scratch/
+/test_scripts/
+/src/test.ipynb
+/notebooks/scratch.ipynb
+
+# Keep checkpoints, profiling output and generated reports local.
 /results/**/*.pt
 /results/**/*.json
+/results/phase1_recurrent_*.png
+/results/rocprof_smoke/
+/results/qwen35_reference*/
 /results/qwen35_verification_sweep/
 /results/qwen35_aotriton_audit/
-# Local model benchmark runs and scratch output.
 /results/qwen35_benchmark*/
 /results/dump
-
-# Local one-off diagnostics; reports remain under results/.
-/test_scripts/
-dflash_checklist.md

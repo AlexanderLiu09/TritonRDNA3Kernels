@@ -7,17 +7,8 @@ with three fixed values and no device check::
     num_warps = 1
     num_stages = 3
 
-It is the one Gated DeltaNet module that never calls ``triton.autotune``, so
-these are not tuned defaults that happened to land badly. They are constants
-chosen on NVIDIA hardware and applied to every backend. FLA's only AMD signal is
-``IS_AMD = (device_platform == 'hip')``, which does not distinguish CDNA
-(matrix cores, wave64) from RDNA3 (WMMA, wave32), and nothing in this path
-branches on it.
-
-``deltanet_plan.md`` section 4c predicts ``num_stages`` is the leak, because
-NVIDIA-tuned pipelining depths are often counterproductive on RDNA3. This script
-measures that instead of assuming it, and measures ``BV`` and ``num_warps``
-alongside, since the three interact through register pressure and occupancy.
+The sweep varies BV, num_warps and num_stages together to measure how
+tiling and launch settings affect register pressure and throughput on RDNA3.
 
 FLA's source is never modified. The kernel is a plain ``@triton.jit``, so it can
 be relaunched with different constants directly, which is what

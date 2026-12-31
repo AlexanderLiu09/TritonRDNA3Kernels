@@ -3,8 +3,7 @@
 The kernels under test live in
 ``src/trkernels/kernels/deltanet/delta_net_fused_conv.py``: a prefill kernel
 (time-tiled, stateless, zero left padding) and a decode kernel (single step
-against a rolling cache). Design reference: ``conv_kernel_math.md`` at the
-repo root. The model-side ground truth is the Transformers Qwen3.5 GDN layer,
+against a rolling cache). The reference is the Transformers Qwen3.5 GDN layer,
 which runs one depthwise causal conv over the fused ``[q | k | v]`` channel
 block; this file's parity classes compare against FLA's Triton conv kernels
 and Transformers' eager fallback directly.
@@ -301,8 +300,7 @@ def test_decode_inplace_aliasing():
 def test_handoff_prefill_then_decode_equals_long_prefill(dtype):
     """Prefill T tokens, decode two more; must match one prefill of T + 2.
 
-    This is the design's central invariant (conv_kernel_math.md section 6):
-    the two kernels implement one op, split at an arbitrary point. It fails
+    Both kernels must agree at any split point. The comparison fails
     if the seeding slice, the tap order, the shift direction, or the
     raw-vs-activated cache convention disagree between the kernels. The y
     comparison uses the activation tolerance because the two kernels may
@@ -389,11 +387,8 @@ class TestFLAParity:
 
 @requires_gpu
 class TestHFParity:
-    """Comparison against the exact code the in-situ baseline runs.
+    """Compare against the Transformers Qwen3.5 eager convolution fallback.
 
-    On this machine ``is_causal_conv1d_available()`` is False, so the HF
-    Qwen3.5 decode conv path is ``torch_causal_conv1d_update`` (eager cat +
-    F.conv1d + silu). That function is the in-situ ground truth for Phase 3.
     It convs in bf16 where our kernel accumulates fp32, so y gets the
     activation tolerance; the cache is raw values and stays bitwise.
     """

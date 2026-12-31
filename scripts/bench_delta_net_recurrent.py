@@ -1,43 +1,12 @@
-"""Phase 1 sanity bench: delta_net_recurrent vs FLA's fused_recurrent decode.
+"""Compare recurrent Gated DeltaNet decode against FLA at Qwen3.5 dimensions.
 
-The Phase 1 exit criterion (`deltanet_plan.md`) is "at or near FLA's
-fused_recurrent at Qwen3.5-4B dims". This script measures that, reusing the
-Phase 0 machinery (`bench_gdn_baseline.py`) so every number is directly
-comparable to the recorded baselines in `results/phase0_native_rerun.md`:
-same input builder, same byte model, same dispatch-floor measurement, same
-do_bench settings.
+Both kernels receive the same post-activation gates and FP32 initial state.
+Check outputs and final states with Q/K normalization on and off before
+timing. The raw rows reuse buffers. The API rows include output allocation.
 
-This is an op-level microbenchmark. Latency and achieved GB/s against the
-624 GB/s anchor are the metrics; decode moves ~4.2 MB of state against
-~3.7 MFLOP, under one FLOP per byte, so bandwidth is the honest headline.
-Tokens per second appears only as the GDN-only ceiling, which is context,
-not a claim; the end-to-end number belongs to Phase 3.
-
-Methodology notes, in the order they were settled:
-
-1. **Correctness gates timing.** Before anything is timed, our kernel is
-   checked against FLA on the same inputs at both l2norm settings. A
-   benchmark that has not just verified semantic equivalence is timing an
-   assumption.
-2. **Matched flags.** FLA's kernel is constexpr-specialized: called with
-   post-activation beta/g and `A_log=None` it contains no sigmoid/softplus
-   code, so feeding both kernels identical post-activation inputs compares
-   identical tasks. The one flag matched explicitly is the in-kernel q/k
-   L2 norm. The primary table runs with the norm OFF on both sides, the
-   configuration of the recorded Phase 0 tables; a secondary section runs
-   it ON on both sides (the production Qwen shape) to show the delta is
-   noise.
-3. **State convention is now symmetric.** Both kernels read an untouched
-   initial state and write a separate final state, so neither wrapper
-   copies anything and both api rows allocate outputs per call. The raw
-   rows reuse buffers on both sides and carry the occupancy telemetry.
-4. **The work column** subtracts the measured dispatch floor, per Phase 0:
-   judge the kernel body on it at batch 8 and up. At batch 1 the floor and
-   the ~4.2 MB byte floor leave at most ~1.3x on the table for any rewrite.
-
-Run:
-    ~/venvs/trkernels/bin/python scripts/bench_delta_net_recurrent.py
-    ~/venvs/trkernels/bin/python scripts/bench_delta_net_recurrent.py --batch 1 32 --dtype bf16
+The work column subtracts the measured dispatch floor. The warp sweep
+compares direct launches with Q/K normalization off. Bandwidth counts
+logical bytes using the same model as bench_gdn_baseline.py.
 """
 
 from __future__ import annotations
@@ -76,7 +45,7 @@ def launch_ours(x, BLOCK_COL=8, num_warps=4, normalize_qk=False, out=None):
     Args:
         x: Input dict from `bench_gdn_baseline.make_gdn_inputs`.
         BLOCK_COL: Value-tile width (our BV analog; 8 matches FLA).
-        num_warps: Waves per workgroup. 4 is our default and Phase 0's winner.
+        num_warps: Waves per workgroup. The direct benchmark defaults to 4.
         normalize_qk: Whether the kernel L2-normalizes q and k.
         out: Optional ``(o, S_out)`` pair to reuse across calls.
 
@@ -218,7 +187,7 @@ def main():
     print()
 
     print("=" * 100)
-    print("DECODE, l2norm OFF on both sides (the Phase 0 recorded configuration)")
+    print("DECODE, l2norm OFF on both sides")
     print("=" * 100)
     for batch in args.batch:
         fla_w1 = bench_fla(batch, dtype, False, 1, args.warmup, args.rep)

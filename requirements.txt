@@ -1,9 +1,4 @@
-# Non-GPU dependencies (install these with normal pip):
+# CPU tests and plotting. GPU and model dependencies are listed in README.md.
 pytest>=8.0
 matplotlib>=3.8
 numpy>=1.26
-
-# torch and triton must come from your existing ROCm wheels, NOT from PyPI.
-# Your env is already set up with the AMD wheels, so do not reinstall them here.
-# If you ever rebuild: install the ROCm PyTorch + matching Triton wheel for your
-# ROCm version, then verify with `python env_check.py`.

@@ -1,15 +1,7 @@
-"""Phase 0 baseline: what FLA's Gated DeltaNet kernels do on this card.
+"""Benchmark FLA's Gated DeltaNet kernels at Qwen3.5 dimensions.
 
-``deltanet_plan.md`` Phase 0 asks for "a harness reporting tok/s and numeric
-parity for FLA's kernels at Qwen3.5 dims on your card". Numeric parity is
-``tests/test_fla_parity.py``. This is the timing half.
-
-It measures two things and reports the launch configuration behind them:
-
-1. **Decode**, ``fused_recurrent_gated_delta_rule`` at ``T = 1``. This is the
-   kernel that owns the headline tokens-per-second number, because Hugging
-   Face's Qwen Gated DeltaNet decode path is exactly this function.
-2. **Prefill**, ``chunk_gated_delta_rule`` over a prompt-length sweep.
+Measure single-token recurrent decode and chunked prefill across prompt
+lengths. See tests/test_fla_parity.py for the numerical comparisons.
 
 Why decode is reported as bandwidth, not FLOP/s
 -----------------------------------------------
@@ -59,7 +51,7 @@ try:
 except ImportError as exc:  # pragma: no cover - environment guard
     raise SystemExit(
         f"flash-linear-attention is not importable ({exc}).\n"
-        "This script needs the `trkernels` venv: ~/venvs/trkernels/bin/python"
+        "Use an environment with FLA and compatible ROCm wheels."
     ) from exc
 
 DEVICE = "cuda"

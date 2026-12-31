@@ -82,7 +82,7 @@ def test_matmul_w4a16_packed(M, N, K, G, dtype):
 
 
 # --------------------------------------------------------------------------- #
-# Milestone 4: benchmark + weight-traffic characterization.
+# Benchmark and weight-traffic characterization.
 #
 # Two things get reported:
 #   1. Weight traffic (static): int4-packed weight + metadata vs a dense 16-bit

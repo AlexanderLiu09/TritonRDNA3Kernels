@@ -1,8 +1,7 @@
 """Unit-conversion checks for the benchmark harness.
 
-These are the numbers plan.md section 4.3 says to review by hand: the
-ms-to-seconds conversion, the decimal-unit constants (1e9, 1e12), and the peak
-bandwidth anchor. They run on CPU; no GPU or Triton wheel required.
+Check the milliseconds-to-seconds conversion, decimal units and peak
+bandwidth on CPU.
 """
 
 import math

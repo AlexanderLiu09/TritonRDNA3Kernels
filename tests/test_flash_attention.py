@@ -118,11 +118,11 @@ def test_flash_attention_decode(B, H, N, d_k, d_v, dtype):
     assert err < _frobenius_tol(dtype)
 
 # --------------------------------------------------------------------------- #
-# Milestone 4: benchmark + characterization.
+# Attention benchmark.
 #
 # Latency and TFLOP/s of the kernel vs torch SDPA (the ROCm AOTriton FA path).
 # Attention does two matmuls of ~2*N^2*d each, so total flops ~ 4*B*H*N^2*d
-# (masking/softmax ALU is not counted, matching the convention in the writeup).
+# (excluding masking and softmax operations).
 # --------------------------------------------------------------------------- #
 def attention_flops(B: int, H: int, N: int, d: int, causal: bool) -> float:
     """Forward-attention flop count for the throughput metric.
